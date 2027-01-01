@@ -6,62 +6,95 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const API_BASE = import.meta.env.VITE_API_URL;
 const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
 const CONSENT_VERSION = "v1.0-2027-01";
+const AGE_STORAGE_KEY = "singh_age_18_verified";
+const AGE_TIME_STORAGE_KEY = "singh_age_18_verified_at";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // ---------------------------------------------------------------------------
-// 1. Hero & Subscription Pricing Card (with 18+ Acknowledgment Gate)
+// 1. Page-Load 18+ Age Gate Modal (Blocks Website Until Confirmed)
 // ---------------------------------------------------------------------------
-function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
-  const [isAgeConfirmed, setIsAgeConfirmed] = useState(false);
-  const [consentError, setConsentError] = useState("");
-  const [processing, setProcessing] = useState(false);
+function AgeGateModal({ onVerified }) {
+  const [checked, setChecked] = useState(false);
 
-  const handleCheckboxChange = (e) => {
-    setIsAgeConfirmed(e.target.checked);
-    if (e.target.checked) setConsentError("");
+  const handleEnterSite = (e) => {
+    e.preventDefault();
+    if (!checked) return;
+
+    const confirmedAt = new Date().toISOString();
+    localStorage.setItem(AGE_STORAGE_KEY, "true");
+    localStorage.setItem(AGE_TIME_STORAGE_KEY, confirmedAt);
+    onVerified(confirmedAt);
   };
 
-  const handleSubscribe = async () => {
+  return (
+    <div style={styles.ageGateBackdrop}>
+      <div style={styles.ageGateCard}>
+        <div style={styles.badge}>ADULTS ONLY (18+)</div>
+        <h2 style={{ margin: "0 0 10px", fontSize: "1.6rem" }}>
+          Singh Editorial Studio
+        </h2>
+        <p style={{ color: "#a1a1aa", fontSize: "0.92rem", lineHeight: 1.5, margin: "0 0 18px" }}>
+          This website contains 18+ editorial photography and member-exclusive series.
+          Please confirm your age to view the website.
+        </p>
+
+        <form onSubmit={handleEnterSite}>
+          <div style={styles.consentBox}>
+            <label htmlFor="page-load-age-18" style={styles.consentLabel}>
+              <input
+                id="page-load-age-18"
+                type="checkbox"
+                checked={checked}
+                onChange={(e) => setChecked(e.target.checked)}
+                style={styles.checkbox}
+              />
+              <span>
+                I confirm that I am <strong>18 years of age or older</strong> and agree to
+                view 18+ editorial content.
+              </span>
+            </label>
+          </div>
+
+          <button
+            type="submit"
+            disabled={!checked}
+            style={{
+              ...styles.primaryBtn,
+              width: "100%",
+              padding: "12px 16px",
+              opacity: checked ? 1 : 0.45,
+              cursor: checked ? "pointer" : "not-allowed",
+            }}
+          >
+            Enter Website
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Hero & Clean Subscription Pricing Card
+// ---------------------------------------------------------------------------
+function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
+  const handleSubscribe = () => {
     if (!session?.user) {
       onOpenAuth();
       return;
     }
 
-    if (!isAgeConfirmed) {
-      setConsentError(
-        "Please confirm that you are 18 years or older before subscribing."
-      );
-      return;
-    }
+    const params = new URLSearchParams({
+      data_email: session.user.email || "",
+      data_readonly: "data_email",
+    });
 
-    setProcessing(true);
-    try {
-      const { error } = await supabase
-        .from("profiles")
-        .update({
-          age_18_confirmed_at: new Date().toISOString(),
-          age_consent_version: CONSENT_VERSION,
-        })
-        .eq("id", session.user.id);
-
-      if (error) {
-        console.warn("Could not log 18+ timestamp:", error.message);
-      }
-
-      const params = new URLSearchParams({
-        data_email: session.user.email || "",
-        data_readonly: "data_email",
-      });
-
-      window.open(
-        `${INSTAMOJO_LINK}?${params.toString()}`,
-        "_blank",
-        "noopener,noreferrer"
-      );
-    } finally {
-      setProcessing(false);
-    }
+    window.open(
+      `${INSTAMOJO_LINK}?${params.toString()}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
   };
 
   return (
@@ -88,43 +121,17 @@ function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
             series.
           </p>
 
-          {/* 18+ Content Acknowledgment Checkbox */}
-          <div style={styles.consentBox}>
-            <label htmlFor="age-18-checkbox" style={styles.consentLabel}>
-              <input
-                id="age-18-checkbox"
-                type="checkbox"
-                checked={isAgeConfirmed}
-                onChange={handleCheckboxChange}
-                style={styles.checkbox}
-              />
-              <span>
-                I confirm that I am <strong>18 years of age or older</strong>, wish to
-                view 18+ editorial content, and agree to the{" "}
-                <a href="#compliance-footer" style={styles.inlineLink}>
-                  Terms &amp; Privacy Policy
-                </a>
-                .
-              </span>
-            </label>
-            {consentError && <p style={styles.errorText}>{consentError}</p>}
-          </div>
-
           <button
             type="button"
             onClick={handleSubscribe}
-            disabled={!isAgeConfirmed || processing}
             style={{
               ...styles.primaryBtn,
               width: "100%",
-              opacity: isAgeConfirmed && !processing ? 1 : 0.45,
-              cursor: isAgeConfirmed && !processing ? "pointer" : "not-allowed",
+              padding: "12px 16px",
             }}
           >
             {!session?.user
               ? "Sign In & Subscribe (₹17)"
-              : processing
-              ? "Redirecting..."
               : "Subscribe Now — ₹17"}
           </button>
         </div>
@@ -134,7 +141,7 @@ function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Admin Modal: Create New Published Set
+// 3. Admin Modal: Create New Published Set
 // ---------------------------------------------------------------------------
 function CreateSetModal({ session, onClose, onCreated }) {
   const [title, setTitle] = useState("");
@@ -299,7 +306,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Admin Modal: Edit Published Set (Rename, Remove Images, Add Images)
+// 4. Admin Modal: Edit Published Set (Rename, Remove Images, Add Images)
 // ---------------------------------------------------------------------------
 function EditSetModal({ set, session, onClose, onSetUpdated }) {
   const [title, setTitle] = useState(set.title || "");
@@ -324,7 +331,6 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
     fetchItems();
   }, [set.id]);
 
-  // Remove a single image inside this published set
   const handleRemoveItem = async (itemId) => {
     if (!window.confirm("Remove this file permanently from the published set?")) {
       return;
@@ -347,7 +353,6 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
     }
   };
 
-  // Save title/description updates & upload newly added images into this set
   const handleSave = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -454,7 +459,6 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
             />
           </div>
 
-          {/* Existing files in set with one-click remove button */}
           <div style={styles.fieldGroup}>
             <label>Published Images in Set ({items.length})</label>
             {loadingItems ? (
@@ -485,7 +489,6 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
             )}
           </div>
 
-          {/* Add new images inside this published set */}
           <div style={styles.fieldGroup}>
             <label>Add More Images / Videos to This Set</label>
             <input
@@ -522,7 +525,7 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Inside-Set Viewer Modal (Browse Set & Download Full-Res Vault Files)
+// 5. Inside-Set Viewer Modal (Browse Set & Download Full-Res Vault Files)
 // ---------------------------------------------------------------------------
 function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
   const [items, setItems] = useState([]);
@@ -622,7 +625,7 @@ function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Auth Modal & Compliance Footer
+// 6. Auth Modal & Compliance Footer
 // ---------------------------------------------------------------------------
 function AuthModal({ onClose }) {
   const [email, setEmail] = useState("");
@@ -720,9 +723,12 @@ function ComplianceFooter() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Main Application Component
+// 7. Main Application Component
 // ---------------------------------------------------------------------------
 export default function App() {
+  const [isAgeVerified, setIsAgeVerified] = useState(
+    () => localStorage.getItem(AGE_STORAGE_KEY) === "true"
+  );
   const [session, setSession] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isSubscribed, setIsSubscribed] = useState(false);
@@ -734,6 +740,25 @@ export default function App() {
   const [editingSet, setEditingSet] = useState(null);
   const [viewingSet, setViewingSet] = useState(null);
   const [deletingSetId, setDeletingSetId] = useState(null);
+
+  const syncAgeConsentToProfile = async (userId, confirmedAt) => {
+    if (!userId) return;
+    await supabase
+      .from("profiles")
+      .update({
+        age_18_confirmed_at: confirmedAt || new Date().toISOString(),
+        age_consent_version: CONSENT_VERSION,
+      })
+      .eq("id", userId)
+      .is("age_18_confirmed_at", null);
+  };
+
+  const handleAgeVerified = async (confirmedAt) => {
+    setIsAgeVerified(true);
+    if (session?.user?.id) {
+      await syncAgeConsentToProfile(session.user.id, confirmedAt);
+    }
+  };
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -751,6 +776,13 @@ export default function App() {
         setIsAdmin(false);
         setIsSubscribed(false);
         return;
+      }
+
+      if (localStorage.getItem(AGE_STORAGE_KEY) === "true") {
+        await syncAgeConsentToProfile(
+          session.user.id,
+          localStorage.getItem(AGE_TIME_STORAGE_KEY)
+        );
       }
 
       const { data: profile } = await supabase
@@ -812,111 +844,126 @@ export default function App() {
 
   return (
     <div style={styles.page}>
-      <header style={styles.navbar}>
-        <div style={styles.brand}>Singh Editorial Studio</div>
-        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
-              style={styles.primaryBtn}
-            >
-              + Publish New Set
-            </button>
-          )}
-          {session?.user ? (
-            <button
-              type="button"
-              onClick={() => supabase.auth.signOut()}
-              style={styles.secondaryBtn}
-            >
-              Sign Out ({session.user.email})
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowAuthModal(true)}
-              style={styles.secondaryBtn}
-            >
-              Sign In
-            </button>
-          )}
-        </div>
-      </header>
+      {/* Immediate Page-Load 18+ Checker */}
+      {!isAgeVerified && <AgeGateModal onVerified={handleAgeVerified} />}
 
-      <PublicHeroPricing
-        session={session}
-        isSubscribed={isSubscribed}
-        onOpenAuth={() => setShowAuthModal(true)}
-      />
-
-      <main style={styles.main}>
-        <h2 style={styles.sectionHeading}>Published Series</h2>
-
-        {loadingSets ? (
-          <p style={{ color: "#a1a1aa" }}>Loading published sets...</p>
-        ) : sets.length === 0 ? (
-          <p style={{ color: "#a1a1aa" }}>No published sets available yet.</p>
-        ) : (
-          <div style={styles.setsGrid}>
-            {sets.map((set) => (
-              <div
-                key={set.id}
-                onClick={() => setViewingSet(set)}
-                style={styles.setCard}
+      {/* Website Content (Blurred & Locked Until 18+ Checked) */}
+      <div
+        style={{
+          filter: isAgeVerified ? "none" : "blur(12px)",
+          pointerEvents: isAgeVerified ? "auto" : "none",
+          userSelect: isAgeVerified ? "auto" : "none",
+          transition: "filter 0.25s ease",
+        }}
+      >
+        <header style={styles.navbar}>
+          <div style={styles.brand}>Singh Editorial Studio</div>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(true)}
+                style={styles.primaryBtn}
               >
-                <div style={styles.coverWrapper}>
-                  {set.cover_url ? (
-                    <img
-                      src={set.cover_url}
-                      alt={set.title}
-                      style={styles.coverImg}
-                    />
-                  ) : (
-                    <div style={styles.coverPlaceholder}>No Cover Image</div>
-                  )}
-                </div>
-
-                <div style={styles.setBody}>
-                  <h3 style={styles.setTitle}>{set.title}</h3>
-                  {set.description && (
-                    <p style={styles.setDesc}>{set.description}</p>
-                  )}
-
-                  {isAdmin && (
-                    <div
-                      style={styles.adminBar}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setEditingSet(set)}
-                        style={styles.editBtn}
-                      >
-                        Edit Set
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeletePublishedSet(e, set)}
-                        disabled={deletingSetId === set.id}
-                        style={styles.deleteBtn}
-                      >
-                        {deletingSetId === set.id ? "Deleting..." : "Delete Set"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
+                + Publish New Set
+              </button>
+            )}
+            {session?.user ? (
+              <button
+                type="button"
+                onClick={() => supabase.auth.signOut()}
+                style={styles.secondaryBtn}
+              >
+                Sign Out ({session.user.email})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(true)}
+                style={styles.secondaryBtn}
+              >
+                Sign In
+              </button>
+            )}
           </div>
-        )}
-      </main>
+        </header>
 
-      <ComplianceFooter />
+        <PublicHeroPricing
+          session={session}
+          isSubscribed={isSubscribed}
+          onOpenAuth={() => setShowAuthModal(true)}
+        />
 
-      {showAuthModal && <AuthModal onClose={() => setShowAuthModal(false)} />}
+        <main style={styles.main}>
+          <h2 style={styles.sectionHeading}>Published Series</h2>
 
-      {showCreateModal && isAdmin && (
+          {loadingSets ? (
+            <p style={{ color: "#a1a1aa" }}>Loading published sets...</p>
+          ) : sets.length === 0 ? (
+            <p style={{ color: "#a1a1aa" }}>No published sets available yet.</p>
+          ) : (
+            <div style={styles.setsGrid}>
+              {sets.map((set) => (
+                <div
+                  key={set.id}
+                  onClick={() => setViewingSet(set)}
+                  style={styles.setCard}
+                >
+                  <div style={styles.coverWrapper}>
+                    {set.cover_url ? (
+                      <img
+                        src={set.cover_url}
+                        alt={set.title}
+                        style={styles.coverImg}
+                      />
+                    ) : (
+                      <div style={styles.coverPlaceholder}>No Cover Image</div>
+                    )}
+                  </div>
+
+                  <div style={styles.setBody}>
+                    <h3 style={styles.setTitle}>{set.title}</h3>
+                    {set.description && (
+                      <p style={styles.setDesc}>{set.description}</p>
+                    )}
+
+                    {isAdmin && (
+                      <div
+                        style={styles.adminBar}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setEditingSet(set)}
+                          style={styles.editBtn}
+                        >
+                          Edit Set
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeletePublishedSet(e, set)}
+                          disabled={deletingSetId === set.id}
+                          style={styles.deleteBtn}
+                        >
+                          {deletingSetId === set.id ? "Deleting..." : "Delete Set"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </main>
+
+        <ComplianceFooter />
+      </div>
+
+      {isAgeVerified && showAuthModal && (
+        <AuthModal onClose={() => setShowAuthModal(false)} />
+      )}
+
+      {isAgeVerified && showCreateModal && isAdmin && (
         <CreateSetModal
           session={session}
           onClose={() => setShowCreateModal(false)}
@@ -924,7 +971,7 @@ export default function App() {
         />
       )}
 
-      {editingSet && isAdmin && (
+      {isAgeVerified && editingSet && isAdmin && (
         <EditSetModal
           set={editingSet}
           session={session}
@@ -933,7 +980,7 @@ export default function App() {
         />
       )}
 
-      {viewingSet && (
+      {isAgeVerified && viewingSet && (
         <SetViewerModal
           set={viewingSet}
           session={session}
@@ -947,7 +994,7 @@ export default function App() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Inline Styles
+// 8. Inline Styles
 // ---------------------------------------------------------------------------
 const styles = {
   page: {
@@ -955,6 +1002,25 @@ const styles = {
     backgroundColor: "#09090b",
     color: "#fafafa",
     fontFamily: "system-ui, -apple-system, sans-serif",
+  },
+  ageGateBackdrop: {
+    position: "fixed",
+    inset: 0,
+    backgroundColor: "rgba(9, 9, 11, 0.88)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 2000,
+    padding: "16px",
+  },
+  ageGateCard: {
+    backgroundColor: "#18181b",
+    border: "1px solid #27272a",
+    borderRadius: "16px",
+    padding: "28px",
+    width: "min(440px, 94vw)",
+    textAlign: "left",
+    boxShadow: "0 20px 50px rgba(0, 0, 0, 0.65)",
   },
   navbar: {
     display: "flex",
@@ -1028,7 +1094,7 @@ const styles = {
   priceDesc: {
     color: "#d4d4d8",
     fontSize: "0.92rem",
-    margin: "0 0 16px",
+    margin: "0 0 18px",
   },
   consentBox: {
     backgroundColor: "#111113",
@@ -1041,7 +1107,7 @@ const styles = {
     display: "flex",
     alignItems: "flex-start",
     gap: "10px",
-    fontSize: "0.86rem",
+    fontSize: "0.88rem",
     color: "#e4e4e7",
     cursor: "pointer",
     lineHeight: 1.45,
@@ -1051,15 +1117,6 @@ const styles = {
     width: "16px",
     height: "16px",
     cursor: "pointer",
-  },
-  inlineLink: {
-    color: "#f43f5e",
-    textDecoration: "underline",
-  },
-  errorText: {
-    color: "#ef4444",
-    fontSize: "0.8rem",
-    margin: "8px 0 0",
   },
   main: {
     maxWidth: "1180px",
