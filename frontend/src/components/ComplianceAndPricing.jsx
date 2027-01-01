@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 
 const POLICY_ROUTES = {
+  "/about": "about",
+  "/pricing": "pricing",
   "/terms": "terms",
   "/privacy": "privacy",
   "/refund": "refund",
@@ -8,67 +10,95 @@ const POLICY_ROUTES = {
 };
 
 const POLICIES = {
+  about: {
+    title: "About Us",
+    updated: "January 1, 2027",
+    sections: [
+      {
+        heading: "Independent Digital Photography & Editorial Publication",
+        body: "Editorial Studio (operated from Gurugram, Haryana, India) is an independent creator publication offering curated, studio-produced portrait photography and editorial lookbooks to registered members.",
+      },
+      {
+        heading: "Curated Creator Content Only (No File Hosting)",
+        body: "All photography sets and editorial reels are produced and published exclusively by Editorial Studio. Members receive personal download access to our published editorial collections; users cannot upload, store, or host files on this platform.",
+      },
+    ],
+  },
+  pricing: {
+    title: "Membership Pricing",
+    updated: "January 1, 2027",
+    sections: [
+      {
+        heading: "All-Access Editorial Pass — ₹13.00 / 7 Days",
+        body: "One simple membership unlocks high-resolution, watermark-free downloads across all published editorial photography sets and lookbooks for 7 days.",
+      },
+      {
+        heading: "What Is Included",
+        body: "Instant access to full-resolution editorial downloads upon payment confirmation, high-speed direct downloads, and no hidden platform fees.",
+      },
+    ],
+  },
   terms: {
     title: "Terms & Conditions",
-    updated: "December 30, 2026",
+    updated: "January 1, 2027",
     sections: [
       {
         heading: "1. Service Overview",
-        body: "MediaVault (operated from Gurugram, Haryana, India) provides registered subscribers with online access to stream and download curated high-resolution digital media assets, including photography and video collections.",
+        body: "Editorial Studio (operated from Gurugram, Haryana, India) provides registered members with online access to view and download studio-published editorial photography collections. This platform is a digital publication and does not offer user file storage or cloud hosting.",
       },
       {
-        heading: "2. Account & Personal License",
-        body: "Subscriptions are for individual, personal, non-commercial viewing and downloading only. Redistributing, reselling, scraping, or publicly re-uploading downloaded files from MediaVault is strictly prohibited.",
+        heading: "2. Personal Non-Commercial License",
+        body: "Memberships grant an individual, personal, non-commercial license to view and download published editorial files. Redistributing, reselling, scraping, or publicly re-uploading content is strictly prohibited.",
       },
       {
-        heading: "3. Subscription Billing",
-        body: "The Media Vault Pro membership is billed at ₹13.00 INR every 7 days via Razorpay recurring payments (UPI Autopay / e-Mandate). Access remains active for as long as your recurring billing cycle stays current.",
+        heading: "3. Membership Billing",
+        body: "The All-Access Editorial Pass is priced at ₹13.00 INR for 7 days of full-resolution download access.",
       },
     ],
   },
   privacy: {
     title: "Privacy Policy",
-    updated: "December 30, 2026",
+    updated: "January 1, 2027",
     sections: [
       {
         heading: "1. Information We Collect",
-        body: "We collect your email address and account identifier through Supabase Authentication to manage your membership, along with subscription status metadata from Razorpay to unlock downloads.",
+        body: "We collect your email address and account identifier through Supabase Authentication to manage your membership, along with payment confirmation metadata to activate download access.",
       },
       {
         heading: "2. Payment Security",
-        body: "MediaVault does not store your UPI PIN, bank credentials, or card numbers on our servers. All payment instruments and recurring mandates are processed directly by Razorpay under PCI-DSS compliant standards.",
+        body: "Editorial Studio does not store your UPI PIN, bank credentials, or card numbers on our servers. All transactions are processed securely through PCI-DSS compliant payment partners.",
       },
       {
         heading: "3. Data Usage & Sharing",
-        body: "Your account details are used strictly to authenticate logins, deliver digital downloads via Cloudflare R2, and send essential billing notices. We never sell or rent user data to third parties.",
+        body: "Your account details are used strictly to authenticate logins, unlock editorial downloads, and send billing receipts. We never sell or rent user data to third parties.",
       },
     ],
   },
   refund: {
     title: "Refund & Cancellation Policy",
-    updated: "December 30, 2026",
+    updated: "January 1, 2027",
     sections: [
       {
-        heading: "1. Subscription Cancellation",
-        body: "You may cancel your Media Vault Pro recurring subscription at any time directly through your UPI app's Autopay/Mandate section or by emailing ayushjha2004smhs@gmail.com at least 24 hours before your next 7-day renewal date. Cancellation stops all future charges immediately.",
+        heading: "1. Membership Cancellation",
+        body: "Because the 7-day All-Access Editorial Pass is billed per pass without locked-in annual contracts, you are never obligated to renew. For any active recurring mandate, you may cancel anytime via your UPI app or by emailing ayushjha2004smhs@gmail.com.",
       },
       {
-        heading: "2. Digital Goods Refund Policy",
-        body: "Because MediaVault grants instant digital access to full-resolution downloadable files upon activation, completed billing cycles of ₹13.00 are non-refundable once access has been provisioned.",
+        heading: "2. Digital Content Refund Policy",
+        body: "Because Editorial Studio grants immediate access to downloadable high-resolution digital photography upon activation, completed ₹13.00 passes are non-refundable once download access has been provisioned.",
       },
       {
         heading: "3. Duplicate or Failed Transactions",
-        body: "If an amount is debited due to a technical error without activating your membership, or if a duplicate charge occurs, contact ayushjha2004smhs@gmail.com with your Razorpay Payment ID. Verified duplicate or failed-activation charges are refunded to the original payment source within 5–7 business days.",
+        body: "If an amount is debited due to a technical error without activating your membership, or if a duplicate charge occurs, email ayushjha2004smhs@gmail.com with your Payment ID. Verified duplicate or failed-activation charges are refunded to the original payment source within 5–7 business days.",
       },
     ],
   },
   contact: {
     title: "Contact Us",
-    updated: "December 30, 2026",
+    updated: "January 1, 2027",
     sections: [
       {
-        heading: "Customer Support & Billing Inquiries",
-        body: "For help with account access, download issues, subscription cancellations, or billing questions, reach out to our support desk and we will respond within 24–48 business hours.",
+        heading: "Reader & Member Support",
+        body: "For help with account login, editorial downloads, or billing inquiries, contact our support desk and we will respond within 24–48 business hours.",
       },
       {
         heading: "Support Email",
@@ -76,7 +106,7 @@ const POLICIES = {
       },
       {
         heading: "Operating Location",
-        body: "MediaVault — Gurugram, Haryana, India",
+        body: "Editorial Studio — Gurugram, Haryana, India",
       },
     ],
   },
@@ -86,30 +116,30 @@ export function PublicHeroPricing() {
   return (
     <section className="w-full max-w-4xl mx-auto px-4 pt-10 pb-2 text-center">
       <span className="inline-block px-3 py-1 mb-4 text-xs font-medium tracking-wide text-indigo-300 bg-indigo-950/60 border border-indigo-800/60 rounded-full">
-        Digital Media Membership
+        Curated Digital Photography & Lookbooks
       </span>
       <h1 className="text-3xl sm:text-4xl font-bold text-white tracking-tight mb-3">
-        Full-Resolution Photo & Video Vault
+        Editorial Studio
       </h1>
       <p className="text-zinc-400 max-w-2xl mx-auto text-sm sm:text-base mb-8">
-        Stream previews and download original, uncompressed high-resolution images and videos directly to your device with an active MediaVault membership.
+        Explore studio-produced fashion and portrait photography collections. Subscribe for instant access to full-resolution, watermark-free editorial downloads.
       </p>
 
       <div className="max-w-md mx-auto bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 text-left shadow-xl mb-6">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-lg font-semibold text-white">Media Vault Pro</h2>
+          <h2 className="text-lg font-semibold text-white">All-Access Editorial Pass</h2>
           <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800/60">
             Instant Access
           </span>
         </div>
         <div className="flex items-baseline gap-1.5 mb-4">
           <span className="text-3xl font-bold text-white">₹13.00</span>
-          <span className="text-sm text-zinc-400">/ 7 days (recurring)</span>
+          <span className="text-sm text-zinc-400">/ 7 days</span>
         </div>
         <ul className="space-y-2 text-sm text-zinc-300 border-t border-zinc-800 pt-4">
-          <li>• Unlimited full-resolution image and video downloads</li>
-          <li>• Instant cloud delivery with zero watermarks</li>
-          <li>• Cancel anytime via UPI Autopay or support email</li>
+          <li>• Full-resolution editorial photo & lookbook downloads</li>
+          <li>• Studio-published collections with zero watermarks</li>
+          <li>• Simple 7-day pass with transparent pricing</li>
         </ul>
       </div>
     </section>
@@ -160,7 +190,7 @@ export function ComplianceFooter() {
                 onClick={closePolicy}
                 className="px-3 py-1.5 text-sm font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 rounded-lg transition"
               >
-                ← Back to MediaVault
+                ← Back to Studio
               </button>
             </div>
 
@@ -179,9 +209,23 @@ export function ComplianceFooter() {
       <footer className="w-full border-t border-zinc-800/80 bg-zinc-950/90 mt-16 py-8 px-4 text-center text-xs text-zinc-400">
         <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <p className="text-zinc-500">
-            © {new Date().getFullYear()} MediaVault. Digital Media Subscription Service.
+            © {new Date().getFullYear()} Editorial Studio. Digital Photography Publication.
           </p>
-          <nav className="flex flex-wrap items-center justify-center gap-5">
+          <nav className="flex flex-wrap items-center justify-center gap-4">
+            <a
+              href="/about"
+              onClick={(e) => openPolicy(e, "/about", "about")}
+              className="hover:text-white transition"
+            >
+              About Us
+            </a>
+            <a
+              href="/pricing"
+              onClick={(e) => openPolicy(e, "/pricing", "pricing")}
+              className="hover:text-white transition"
+            >
+              Pricing
+            </a>
             <a
               href="/terms"
               onClick={(e) => openPolicy(e, "/terms", "terms")}
@@ -201,7 +245,7 @@ export function ComplianceFooter() {
               onClick={(e) => openPolicy(e, "/refund", "refund")}
               className="hover:text-white transition"
             >
-              Refund & Cancellation Policy
+              Refund Policy
             </a>
             <a
               href="/contact"

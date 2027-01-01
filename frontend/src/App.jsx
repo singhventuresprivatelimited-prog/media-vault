@@ -9,25 +9,14 @@ const supabase = createClient(
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
+// Replace with your live Instamojo Payment Link URL once created (e.g., https://imjo.in/xxxxxx)
+const INSTAMOJO_LINK = "https://imjo.in/your-link-code";
+
 function formatFileSize(item) {
   if (item.file_size) return item.file_size;
   if (!item.size_bytes) return null;
   const mb = item.size_bytes / (1024 * 1024);
   return `${mb.toFixed(2)} MB`;
-}
-
-function loadRazorpayScript() {
-  return new Promise((resolve) => {
-    if (window.Razorpay) {
-      resolve(true);
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
 }
 
 export default function App() {
@@ -42,11 +31,10 @@ export default function App() {
   const [authMessage, setAuthMessage] = useState("");
   const [submittingAuth, setSubmittingAuth] = useState(false);
 
-  // User profile & media library state
+  // User profile & gallery state
   const [profile, setProfile] = useState(null);
   const [mediaList, setMediaList] = useState([]);
   const [loadingData, setLoadingData] = useState(false);
-  const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [downloadingId, setDownloadingId] = useState(null);
 
   // Admin upload modal state
@@ -94,7 +82,7 @@ export default function App() {
         setMediaList(items);
       }
     } catch (err) {
-      console.error("Failed to fetch data:", err);
+      console.error("Failed to fetch studio data:", err);
     } finally {
       setLoadingData(false);
     }
@@ -140,66 +128,13 @@ export default function App() {
     setMediaList([]);
   };
 
-  const handleSubscribe = async () => {
-    if (!session?.access_token || checkoutLoading) return;
-    setCheckoutLoading(true);
-
-    try {
-      const scriptLoaded = await loadRazorpayScript();
-      if (!scriptLoaded) {
-        alert("Could not load Razorpay checkout SDK. Check your internet connection.");
-        return;
-      }
-
-      const res = await fetch(`${API_URL}/api/subscriptions/create`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-      });
-
-      if (!res.ok) {
-        throw new Error(`Subscription creation failed with status ${res.status}`);
-      }
-
-      const data = await res.json();
-
-      const options = {
-        key: data.key_id || data.razorpay_key_id,
-        subscription_id: data.subscription_id || data.id,
-        name: "MediaVault",
-        description: "Media Vault Pro — Full-Resolution Access",
-        prefill: {
-          email: session.user?.email || "",
-        },
-        theme: {
-          color: "#4f46e5",
-        },
-        handler: async function () {
-          // Poll /api/me briefly while webhook activates subscription
-          for (let attempt = 0; attempt < 5; attempt++) {
-            await new Promise((r) => setTimeout(r, 2000));
-            const checkRes = await fetch(`${API_URL}/api/me`, {
-              headers: { Authorization: `Bearer ${session.access_token}` },
-            });
-            if (checkRes.ok) {
-              const updatedProfile = await checkRes.json();
-              setProfile(updatedProfile);
-              if (updatedProfile.subscription_status === "active") break;
-            }
-          }
-        },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.open();
-    } catch (err) {
-      console.error("Checkout error:", err);
-      alert("Could not start subscription checkout. Check backend terminal.");
-    } finally {
-      setCheckoutLoading(false);
-    }
+  const handleSubscribe = () => {
+    if (!session?.user) return;
+    const params = new URLSearchParams({
+      data_email: session.user.email || "",
+      data_readonly: "data_email",
+    });
+    window.open(`${INSTAMOJO_LINK}?${params.toString()}`, "_blank", "noopener,noreferrer");
   };
 
   const handleDownload = async (mediaItem) => {
@@ -216,7 +151,7 @@ export default function App() {
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        alert(errData.detail || "Active subscription required to download.");
+        alert(errData.detail || "Active membership required to download.");
         return;
       }
 
@@ -225,7 +160,7 @@ export default function App() {
       if (targetUrl) {
         const link = document.createElement("a");
         link.href = targetUrl;
-        link.download = mediaItem.title || "mediavault-download";
+        link.download = mediaItem.title || "shruti-editorial-download";
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         document.body.appendChild(link);
@@ -268,7 +203,7 @@ export default function App() {
       setShowUploadModal(false);
       await fetchProfileAndMedia(session.access_token);
     } catch (err) {
-      alert(err.message || "Error uploading media.");
+      alert(err.message || "Error uploading editorial item.");
     } finally {
       setUploading(false);
     }
@@ -282,7 +217,7 @@ export default function App() {
   if (authLoading) {
     return (
       <div className="min-h-screen bg-zinc-950 text-white flex items-center justify-center">
-        <p className="text-sm text-zinc-400">Loading MediaVault...</p>
+        <p className="text-sm text-zinc-400">Loading Shruti Editorial Studio...</p>
       </div>
     );
   }
@@ -293,7 +228,7 @@ export default function App() {
       <header className="w-full border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <a href="/" className="text-lg font-bold tracking-tight text-white">
-            MediaVault
+            Shruti Editorial Studio
           </a>
 
           {session && (
@@ -303,10 +238,10 @@ export default function App() {
                   onClick={() => setShowUploadModal(true)}
                   className="px-3.5 py-1.5 text-xs sm:text-sm font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition"
                 >
-                  + Upload
+                  + Publish Set
                 </button>
               )}
-              <span className="text-xs sm:text-sm text-zinc-300 font-medium">Gallery</span>
+              <span className="text-xs sm:text-sm text-zinc-300 font-medium">Collections</span>
               <button
                 onClick={handleLogout}
                 className="px-3 py-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition"
@@ -327,7 +262,7 @@ export default function App() {
             {/* Auth Card */}
             <div className="max-w-md mx-auto bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 sm:p-8 shadow-2xl">
               <h2 className="text-xl font-bold text-white mb-5">
-                {isSignUp ? "Create an Account" : "Sign In to Media Vault"}
+                {isSignUp ? "Create Member Account" : "Member Sign In"}
               </h2>
 
               {authError && (
@@ -372,7 +307,7 @@ export default function App() {
                   {submittingAuth
                     ? "Please wait..."
                     : isSignUp
-                    ? "Sign Up"
+                    ? "Create Account"
                     : "Log In"}
                 </button>
               </form>
@@ -389,21 +324,21 @@ export default function App() {
                 >
                   {isSignUp
                     ? "Already have an account? Log In"
-                    : "Need an account? Sign Up"}
+                    : "Need a member account? Sign Up"}
                 </button>
               </div>
             </div>
           </div>
         ) : (
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-            {/* Subscription Banner */}
+            {/* Membership Banner */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/80 border border-zinc-800 rounded-2xl p-5 mb-8">
               <div>
                 <h1 className="text-lg sm:text-xl font-bold text-white">
-                  Full-Resolution Library
+                  Editorial Photography Collections
                 </h1>
                 <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-                  Hover over videos to preview. Subscribe once to unlock all downloads.
+                  Hover over lookbook reels to preview. Unlock full-resolution downloads with a 7-day pass.
                 </p>
               </div>
 
@@ -414,22 +349,21 @@ export default function App() {
               ) : (
                 <button
                   onClick={handleSubscribe}
-                  disabled={checkoutLoading}
-                  className="self-start sm:self-auto px-5 py-2.5 text-xs sm:text-sm font-semibold text-zinc-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 rounded-xl transition shadow-lg"
+                  className="self-start sm:self-auto px-5 py-2.5 text-xs sm:text-sm font-semibold text-zinc-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition shadow-lg"
                 >
-                  {checkoutLoading ? "Starting Checkout..." : "Unlock All Downloads"}
+                  Unlock All Downloads (₹13)
                 </button>
               )}
             </div>
 
-            {/* Media Grid */}
+            {/* Editorial Grid */}
             {loadingData ? (
               <div className="text-center py-16 text-sm text-zinc-400">
-                Loading media library...
+                Loading editorial collections...
               </div>
             ) : mediaList.length === 0 ? (
               <div className="text-center py-16 text-sm text-zinc-500 border border-dashed border-zinc-800 rounded-2xl">
-                No media uploaded yet.
+                New editorial collections coming soon.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -461,7 +395,7 @@ export default function App() {
                         ) : (
                           <img
                             src={item.preview_url}
-                            alt={item.title || "Media preview"}
+                            alt={item.title || "Editorial preview"}
                             loading="lazy"
                             className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
                           />
@@ -477,10 +411,10 @@ export default function App() {
                       <div className="p-4 flex items-center justify-between gap-3 bg-zinc-900">
                         <div className="min-w-0">
                           <h3 className="text-sm font-semibold text-white truncate">
-                            {item.title || "Untitled Media"}
+                            {item.title || "Editorial Portrait"}
                           </h3>
                           <p className="text-xs text-zinc-400 capitalize mt-0.5">
-                            {isVideo ? "Video" : "Image"}
+                            {isVideo ? "Lookbook Reel" : "Editorial Photo"}
                           </p>
                         </div>
 
@@ -508,7 +442,6 @@ export default function App() {
                         ) : (
                           <button
                             onClick={handleSubscribe}
-                            disabled={checkoutLoading}
                             className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg transition"
                           >
                             <svg
@@ -521,7 +454,7 @@ export default function App() {
                               <rect x="5" y="11" width="14" height="10" rx="2" />
                               <path d="M8 11V7a4 4 0 018 0v4" />
                             </svg>
-                            Subscribe
+                            Get Pass
                           </button>
                         )}
                       </div>
@@ -534,12 +467,12 @@ export default function App() {
         )}
       </main>
 
-      {/* Admin Upload Modal */}
+      {/* Admin Publish Modal */}
       {showUploadModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-white">Upload New Media</h2>
+              <h2 className="text-lg font-bold text-white">Publish New Editorial Item</h2>
               <button
                 onClick={() => setShowUploadModal(false)}
                 className="text-zinc-400 hover:text-white text-sm"
@@ -554,7 +487,7 @@ export default function App() {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Studio Shoot Vol. 1"
+                  placeholder="e.g. Formal Portrait Series I"
                   value={uploadTitle}
                   onChange={(e) => setUploadTitle(e.target.value)}
                   className="w-full px-3.5 py-2 text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-white focus:outline-none focus:border-indigo-500"
@@ -563,7 +496,7 @@ export default function App() {
 
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">
-                  Full-Resolution Image or Video
+                  Full-Resolution Photo or Lookbook Video
                 </label>
                 <input
                   type="file"
@@ -587,7 +520,7 @@ export default function App() {
                   disabled={uploading}
                   className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg"
                 >
-                  {uploading ? "Uploading..." : "Upload to R2"}
+                  {uploading ? "Publishing..." : "Publish Item"}
                 </button>
               </div>
             </form>
