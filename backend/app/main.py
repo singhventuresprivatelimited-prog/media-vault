@@ -7,23 +7,39 @@ from typing import List, Optional
 
 import boto3
 from botocore.config import Config
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from supabase import Client, create_client
 
-# ---------------------------------------------------------------------------
-# Environment Configuration
-# ---------------------------------------------------------------------------
-SUPABASE_URL = os.environ["SUPABASE_URL"]
-SUPABASE_SERVICE_ROLE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+load_dotenv()
 
-R2_ENDPOINT_URL = os.environ["R2_ENDPOINT_URL"]
-R2_ACCESS_KEY_ID = os.environ["R2_ACCESS_KEY_ID"]
-R2_SECRET_ACCESS_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
-PREVIEW_BUCKET = os.getenv("R2_PREVIEW_BUCKET", "media-previews")
-VAULT_BUCKET = os.getenv("R2_VAULT_BUCKET", "media-vault")
-R2_PUBLIC_PREVIEW_URL = os.environ["R2_PUBLIC_PREVIEW_URL"].rstrip("/")
+# ---------------------------------------------------------------------------
+# Environment Configuration (Matches Existing Render Keys)
+# ---------------------------------------------------------------------------
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv(
+    "SUPABASE_SERVICE_ROLE_KEY", ""
+)
+
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "")
+R2_ENDPOINT_URL = os.getenv("R2_ENDPOINT_URL") or (
+    f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com" if R2_ACCOUNT_ID else ""
+)
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
+PREVIEW_BUCKET = (
+    os.getenv("R2_PREVIEW_BUCKET")
+    or os.getenv("R2_BUCKET_PREVIEWS")
+    or "media-previews"
+)
+VAULT_BUCKET = (
+    os.getenv("R2_VAULT_BUCKET")
+    or os.getenv("R2_BUCKET_VAULT")
+    or "media-vault"
+)
+R2_PUBLIC_PREVIEW_URL = os.getenv("R2_PUBLIC_PREVIEW_URL", "").rstrip("/")
 
 INSTAMOJO_SALT = os.getenv("INSTAMOJO_SALT", "")
 ALLOWED_ORIGINS = [
@@ -35,7 +51,22 @@ ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+missing_vars = [
+    name
+    for name, val in [
+        ("SUPABASE_URL", SUPABASE_URL),
+        ("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY),
+        ("R2_ENDPOINT_URL / R2_ACCOUNT_ID", R2_ENDPOINT_URL),
+        ("R2_ACCESS_KEY_ID", R2_ACCESS_KEY_ID),
+        ("R2_SECRET_ACCESS_KEY", R2_SECRET_ACCESS_KEY),
+        ("R2_PUBLIC_PREVIEW_URL", R2_PUBLIC_PREVIEW_URL),
+    ]
+    if not val
+]
+if missing_vars:
+    raise RuntimeError(f"Missing required environment variables: {', '.join(missing_vars)}")
+
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 
 r2_client = boto3.client(
     "s3",
