@@ -765,7 +765,7 @@ const LEGAL_SECTIONS = {
     body: [
       "Studio & Legal Entity: Singh Ventures (Singh Editorial Studio)",
       "Location: Gurugram, Haryana, India",
-      "Support Email: ayushjha2004smhs@gmail.com",
+      "Support Email: singhventuresprivatelimited@gmail.com",
       "For membership assistance, payment verification, or data requests, email us with your registered account email and payment ID. We respond within 24–48 business hours.",
     ],
   },
@@ -775,7 +775,7 @@ const LEGAL_SECTIONS = {
     body: [
       "We collect only the information required to operate your account and service access: your email address, authentication session metadata, onboarding confirmation timestamp, and payment transaction status.",
       "Payments are processed securely through Instamojo. Singh Editorial Studio does not store your card numbers, UPI PINs, or bank credentials on its servers.",
-      "We never sell or rent your personal data. You may request account or data deletion at any time by contacting ayushjha2004smhs@gmail.com.",
+      "We never sell or rent your personal data. You may request account or data deletion at any time by contacting singhventuresprivatelimited@gmail.com.",
     ],
   },
   terms: {
@@ -791,7 +791,7 @@ const LEGAL_SECTIONS = {
     title: "Refund & Cancellation Policy",
     body: [
       "Because our membership grants immediate digital access to high-resolution downloadable media vaults upon payment confirmation, completed passes are non-refundable once activated.",
-      "If your payment was debited due to a technical error or duplicate charge without activating your pass, contact ayushjha2004smhs@gmail.com within 7 days with your Instamojo Payment ID for verification and resolution within 5–7 business days.",
+      "If your payment was debited due to a technical error or duplicate charge without activating your pass, contact singhventuresprivatelimited@gmail.com within 7 days with your Instamojo Payment ID for verification and resolution within 5–7 business days.",
     ],
   },
 };
