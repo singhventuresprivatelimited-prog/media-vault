@@ -557,11 +557,11 @@ export default function App() {
                   Full-Resolution Photo or Lookbook Video
                 </label>
                 <input
-                  type="file"
-                  required
-                  accept="image/*,video/*"
-                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                  className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
+                      type="file"
+                      required
+                      accept="image/*,video/*,.avif,.heic,.heif,.jfif,.webp"
+                      onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                      className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
                 />
               </div>
 
