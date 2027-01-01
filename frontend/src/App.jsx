@@ -13,6 +13,16 @@ const PENDING_CHECKOUT_KEY = "singh_pending_checkout";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+// Replace STUDIO_DETAILS near the top of frontend/src/App.jsx (update address/phone to match your Aadhaar/bank proof):
+const STUDIO_DETAILS = {
+  brandName: "Singh Editorial Studio",
+  proprietorName: "Ayush Shaurya Jha",
+  grievanceOfficer: "Ayush Shaurya Jha",
+  email: "ayushjha2004smhs@gmail.com",
+  phone: "+91-7903998389",
+  address: "Sector 56, Gurugram, Haryana - 122011, India",
+};
+
 async function getFreshAccessToken(fallbackSession) {
   const { data } = await supabase.auth.getSession();
   return data?.session?.access_token || fallbackSession?.access_token || "";
@@ -742,59 +752,68 @@ function AuthModal({ onClose }) {
   );
 }
 
+// Replace LEGAL_SECTIONS and ComplianceFooter in frontend/src/App.jsx:
 const LEGAL_SECTIONS = {
   about: {
-    label: "About",
-    title: "About Singh Editorial Studio",
+    label: "About Us",
+    title: `About ${STUDIO_DETAILS.brandName}`,
     body: [
-      "Singh Editorial Studio (operated by Singh Ventures) is a curated digital fashion lookbook and editorial photography publication based in Gurugram, Haryana, India.",
-      "We produce exclusive studio visual series and member-only high-resolution digital editions for fashion and photography enthusiasts.",
+      `${STUDIO_DETAILS.brandName} is an independent digital fashion lookbook and editorial photography studio operated by ${STUDIO_DETAILS.proprietorName}, based in Gurugram, Haryana, India.`,
+      "We curate original fashion lookbooks, studio portrait series, and high-resolution digital editions delivered directly to registered members through our online archive.",
     ],
   },
   pricing: {
     label: "Pricing",
-    title: "Membership & Pricing",
+    title: "Membership & Pricing (INR)",
     body: [
-      "All-Access Editorial Pass: ₹17/- only (promotional launch pricing; regular price ₹97) per 7-day access period, inclusive of applicable taxes.",
-      "Your pass unlocks instant full-resolution downloads across published editorial sets inside your member account with no hidden charges.",
+      "All-Access Editorial Pass: ₹17/- only (promotional launch pricing; regular price ₹97) per 7-day access period, displayed in Indian Rupees (INR) and inclusive of applicable taxes, with no hidden charges.",
+      "Delivery Timeline: Digital access to the full-resolution member download vault is activated immediately upon payment confirmation via Instamojo.",
     ],
   },
   contact: {
-    label: "Contact",
-    title: "Contact & Support",
+    label: "Contact Us",
+    title: "Contact & Proprietor Details",
     body: [
-      "Studio & Legal Entity: Singh Ventures (Singh Editorial Studio)",
-      "Location: Gurugram, Haryana, India",
-      "Support Email: singhventuresprivatelimited@gmail.com",
-      "For membership assistance, payment verification, or data requests, email us with your registered account email and payment ID. We respond within 24–48 business hours.",
+      `Brand / Studio Name: ${STUDIO_DETAILS.brandName}`,
+      `Proprietor / Operated By: ${STUDIO_DETAILS.proprietorName}`,
+      `Address: ${STUDIO_DETAILS.address}`,
+      `Phone Number: ${STUDIO_DETAILS.phone}`,
+      `Support Email: ${STUDIO_DETAILS.email}`,
+      "Customer Support Hours: Monday to Saturday, 10:00 AM – 6:00 PM IST. We respond to all billing and account queries within 24–48 business hours.",
     ],
   },
   privacy: {
     label: "Privacy Policy",
     title: "Privacy Policy",
     body: [
-      "We collect only the information required to operate your account and service access: your email address, authentication session metadata, onboarding confirmation timestamp, and payment transaction status.",
-      "Payments are processed securely through Instamojo. Singh Editorial Studio does not store your card numbers, UPI PINs, or bank credentials on its servers.",
-      "We never sell or rent your personal data. You may request account or data deletion at any time by contacting singhventuresprivatelimited@gmail.com.",
+      `Data Collected & Purpose: ${STUDIO_DETAILS.brandName} (operated by ${STUDIO_DETAILS.proprietorName}) collects your email address, account authentication identifiers, and payment transaction status solely to manage your member account, verify pass access, and provide customer support.`,
+      "Payment Security: All payments are processed securely via Instamojo using encrypted TLS connections. We do not collect, process, or store your card numbers, UPI PINs, or net-banking credentials on our servers.",
+      "Data Sharing & Retention: We do not sell, rent, or trade your personal information to third parties. Transaction records are retained only as required under Indian accounting and tax rules.",
+      `Grievance Officer: ${STUDIO_DETAILS.grievanceOfficer} | Email: ${STUDIO_DETAILS.email} | Phone: ${STUDIO_DETAILS.phone} | Address: ${STUDIO_DETAILS.address}.`,
     ],
   },
   terms: {
     label: "Terms & Conditions",
     title: "Terms & Conditions",
     body: [
-      "Eligibility: By accessing Singh Editorial Studio, you confirm that you are legally eligible to enter into a binding agreement and purchase digital subscriptions in your jurisdiction.",
-      "License: Member downloads are licensed strictly for personal, non-commercial viewing. Copying, redistributing, reselling, scraping, or re-uploading studio content is strictly prohibited.",
+      `1. Agreement & Eligibility: These Terms & Conditions govern your access to and use of ${STUDIO_DETAILS.brandName}, operated by ${STUDIO_DETAILS.proprietorName}. By registering an account or purchasing a membership pass, you confirm that you have the legal capacity to enter into a binding contract under the Indian Contract Act, 1872.`,
+      "2. Digital Services & Delivery: Upon completing payment on Instamojo, your account is granted digital access to view and download high-resolution lookbook files from our published editorial sets.",
+      `3. Intellectual Property & Personal License: All photographs, graphics, layouts, and digital files on this platform are the intellectual property of ${STUDIO_DETAILS.proprietorName} (${STUDIO_DETAILS.brandName}). Downloads are licensed strictly for personal, non-commercial viewing. Copying, reselling, redistributing, scraping, or re-uploading any content is prohibited.`,
+      "4. Governing Law & Dispute Resolution: These Terms are governed by and construed in accordance with the laws of India, with jurisdiction vested in the courts of Gurugram, Haryana.",
     ],
   },
   refund: {
-    label: "Refund Policy",
+    label: "Refund & Cancellation Policy",
     title: "Refund & Cancellation Policy",
     body: [
-      "Because our membership grants immediate digital access to high-resolution downloadable media vaults upon payment confirmation, completed passes are non-refundable once activated.",
-      "If your payment was debited due to a technical error or duplicate charge without activating your pass, contact singhventuresprivatelimited@gmail.com within 7 days with your Instamojo Payment ID for verification and resolution within 5–7 business days.",
+      "1. Digital Content Policy: Since our membership provides instant digital access to downloadable high-resolution editorial files upon payment confirmation, activated passes cannot be cancelled or refunded once vault access has been delivered.",
+      `2. Failed or Duplicate Transactions: If an amount is debited from your bank/UPI/card due to a technical gateway error or duplicate payment and your membership is not activated, please email ${STUDIO_DETAILS.email} or call ${STUDIO_DETAILS.phone} within 7 days with your Instamojo Payment ID.`,
+      "3. Refund Timeline: Approved refunds for failed or duplicate transactions are processed back to the original payment method within 5–7 business days.",
     ],
   },
 };
+
+
 
 function LegalInfoModal({ activeKey, onSelectTab, onClose }) {
   const section = LEGAL_SECTIONS[activeKey] || LEGAL_SECTIONS.about;
@@ -866,19 +885,17 @@ function ComplianceFooter({ onOpenLegal }) {
       </nav>
 
       <p style={{ margin: "0 0 6px", fontWeight: 600 }}>
-        Singh Editorial Studio — Digital Fashion Lookbook &amp; Editorial Platform
+        {STUDIO_DETAILS.brandName} — Operated by {STUDIO_DETAILS.proprietorName}
       </p>
-      <p style={{ margin: "0 0 8px", color: "#a1a1aa", fontSize: "0.82rem" }}>
-        Operated by Singh Ventures • Gurugram, India • Curated Digital Photography
-        Archive.
+      <p style={{ margin: "0 0 6px", color: "#a1a1aa", fontSize: "0.82rem" }}>
+        {STUDIO_DETAILS.address} • {STUDIO_DETAILS.phone} • {STUDIO_DETAILS.email}
       </p>
       <p style={{ margin: 0, color: "#71717a", fontSize: "0.8rem" }}>
-        © {new Date().getFullYear()} Singh Editorial Studio. All rights reserved.
+        © {new Date().getFullYear()} {STUDIO_DETAILS.brandName}. All rights reserved.
       </p>
     </footer>
   );
 }
-
 // ---------------------------------------------------------------------------
 // 7. Main Application Component
 // ---------------------------------------------------------------------------
