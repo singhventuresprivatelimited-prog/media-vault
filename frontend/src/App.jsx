@@ -8,7 +8,6 @@ const supabase = createClient(
 );
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
-
 const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
 
 function formatFileSize(item) {
@@ -17,6 +16,21 @@ function formatFileSize(item) {
   if (!item.size_bytes) return null;
   const mb = item.size_bytes / (1024 * 1024);
   return `${mb.toFixed(2)} MB`;
+}
+
+function formatSetBadge(setItem) {
+  const parts = [];
+  if (setItem.photo_count > 0) {
+    parts.push(`${setItem.photo_count} ${setItem.photo_count === 1 ? "Photo" : "Photos"}`);
+  }
+  if (setItem.video_count > 0) {
+    parts.push(`${setItem.video_count} ${setItem.video_count === 1 ? "Video" : "Videos"}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : `${setItem.total_count || 0} Files`;
+}
+
+function stripExtension(filename) {
+  return filename.replace(/\.[^/.]+$/, "");
 }
 
 export default function App() {
@@ -31,17 +45,20 @@ export default function App() {
   const [authMessage, setAuthMessage] = useState("");
   const [submittingAuth, setSubmittingAuth] = useState(false);
 
-  // User profile & gallery state
+  // User profile & sets state
   const [profile, setProfile] = useState(null);
-  const [mediaList, setMediaList] = useState([]);
+  const [setsList, setSetsList] = useState([]);
+  const [selectedSetId, setSelectedSetId] = useState(null);
   const [loadingData, setLoadingData] = useState(false);
   const [downloadingId, setDownloadingId] = useState(null);
 
-  // Admin upload modal state
-  const [showUploadModal, setShowUploadModal] = useState(false);
-  const [uploadTitle, setUploadTitle] = useState("");
-  const [uploadFile, setUploadFile] = useState(null);
+  // Admin modal state (create new set OR add files to existing set)
+  const [uploadModalMode, setUploadModalMode] = useState(null); // "create" | "append" | null
+  const [setTitle, setSetTitle] = useState("");
+  const [coverFile, setCoverFile] = useState(null);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState("");
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
@@ -59,14 +76,14 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  const fetchProfileAndMedia = useCallback(async (accessToken) => {
+  const fetchProfileAndSets = useCallback(async (accessToken) => {
     if (!accessToken) return;
     setLoadingData(true);
     try {
       const headers = { Authorization: `Bearer ${accessToken}` };
-      const [meRes, mediaRes] = await Promise.all([
+      const [meRes, setsRes] = await Promise.all([
         fetch(`${API_URL}/api/me`, { headers }),
-        fetch(`${API_URL}/api/media`, { headers }),
+        fetch(`${API_URL}/api/sets`, { headers }),
       ]);
 
       if (meRes.ok) {
@@ -74,15 +91,12 @@ export default function App() {
         setProfile(meData);
       }
 
-      if (mediaRes.ok) {
-        const mediaData = await mediaRes.json();
-        const items = Array.isArray(mediaData)
-          ? mediaData
-          : mediaData.items || mediaData.media || [];
-        setMediaList(items);
+      if (setsRes.ok) {
+        const setsData = await setsRes.json();
+        setSetsList(Array.isArray(setsData) ? setsData : []);
       }
     } catch (err) {
-      console.error("Failed to fetch studio data:", err);
+      console.error("Failed to fetch studio sets:", err);
     } finally {
       setLoadingData(false);
     }
@@ -90,12 +104,13 @@ export default function App() {
 
   useEffect(() => {
     if (session?.access_token) {
-      fetchProfileAndMedia(session.access_token);
+      fetchProfileAndSets(session.access_token);
     } else {
       setProfile(null);
-      setMediaList([]);
+      setSetsList([]);
+      setSelectedSetId(null);
     }
-  }, [session, fetchProfileAndMedia]);
+  }, [session, fetchProfileAndSets]);
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
@@ -125,7 +140,8 @@ export default function App() {
     await supabase.auth.signOut();
     setSession(null);
     setProfile(null);
-    setMediaList([]);
+    setSetsList([]);
+    setSelectedSetId(null);
   };
 
   const handleSubscribe = () => {
@@ -175,88 +191,163 @@ export default function App() {
     }
   };
 
-  const handleAdminUpload = async (e) => {
+  const openCreateSetModal = () => {
+    setSetTitle("");
+    setCoverFile(null);
+    setSelectedFiles([]);
+    setUploadProgress("");
+    setUploadModalMode("create");
+  };
+
+  const openAppendFilesModal = () => {
+    setCoverFile(null);
+    setSelectedFiles([]);
+    setUploadProgress("");
+    setUploadModalMode("append");
+  };
+
+  const closeUploadModal = () => {
+    if (uploading) return;
+    setUploadModalMode(null);
+    setSetTitle("");
+    setCoverFile(null);
+    setSelectedFiles([]);
+    setUploadProgress("");
+  };
+
+  const handlePublishOrAppendSet = async (e) => {
     e.preventDefault();
-    if (!uploadFile || !uploadTitle.trim() || !session?.access_token) return;
+    if (!session?.access_token || selectedFiles.length === 0) return;
+    if (uploadModalMode === "create" && (!setTitle.trim() || !coverFile)) return;
+
     setUploading(true);
+    setUploadProgress("Preparing R2 upload links...");
 
     try {
-      const contentType = uploadFile.type || "application/octet-stream";
-      const mediaType = contentType.startsWith("video/") ? "video" : "image";
-      const fileSizeMb = Number((uploadFile.size / (1024 * 1024)).toFixed(2));
+      const filesDescriptor = selectedFiles.map((f) => ({
+        filename: f.name,
+        content_type: f.type || "application/octet-stream",
+      }));
 
-      // 1. Request presigned R2 PUT URLs from FastAPI
-      const prepRes = await fetch(`${API_URL}/api/admin/prepare-upload`, {
+      const prepBody = {
+        cover:
+          uploadModalMode === "create" && coverFile
+            ? {
+                filename: coverFile.name,
+                content_type: coverFile.type || "image/jpeg",
+              }
+            : null,
+        files: filesDescriptor,
+      };
+
+      const prepRes = await fetch(`${API_URL}/api/admin/prepare-set-upload`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({
-          preview_filename: uploadFile.name,
-          preview_type: contentType,
-          vault_filename: uploadFile.name,
-          vault_type: contentType,
-        }),
+        body: JSON.stringify(prepBody),
       });
 
       if (!prepRes.ok) {
         const errData = await prepRes.json().catch(() => ({}));
-        throw new Error(errData.detail || "Failed to prepare upload");
+        throw new Error(errData.detail || "Failed to prepare set upload");
       }
 
-      const {
-        preview_put_url,
-        vault_put_url,
-        public_preview_url,
-        vault_object_key,
-      } = await prepRes.json();
+      const { cover: preparedCover, files: preparedFiles } = await prepRes.json();
 
-      // 2. Upload file directly to Cloudflare R2 buckets
-      const [prevPut, vaultPut] = await Promise.all([
-        fetch(preview_put_url, {
+      // 1. Upload front cover banner if creating a new set
+      if (uploadModalMode === "create" && coverFile && preparedCover) {
+        setUploadProgress("Uploading front cover banner...");
+        const coverPut = await fetch(preparedCover.cover_put_url, {
           method: "PUT",
-          headers: { "Content-Type": contentType },
-          body: uploadFile,
-        }),
-        fetch(vault_put_url, {
-          method: "PUT",
-          headers: { "Content-Type": contentType },
-          body: uploadFile,
-        }),
-      ]);
-
-      if (!prevPut.ok || !vaultPut.ok) {
-        throw new Error("Cloudflare R2 upload failed. Check R2 bucket CORS for singh-editorial-studios.vercel.app.");
+          headers: { "Content-Type": coverFile.type || "image/jpeg" },
+          body: coverFile,
+        });
+        if (!coverPut.ok) {
+          throw new Error("Cover upload to R2 failed. Verify R2 bucket CORS policy.");
+        }
       }
 
-      // 3. Save media metadata in Supabase 'media_items'
-      const saveRes = await fetch(`${API_URL}/api/admin/save-media`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          title: uploadTitle.trim(),
+      // 2. Upload all selected photos & videos inside the set
+      const uploadedItems = [];
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const fileObj = selectedFiles[i];
+        const prep = preparedFiles[i];
+        const contentType = fileObj.type || "application/octet-stream";
+        const mediaType = contentType.startsWith("video/") ? "video" : "image";
+        const fileSizeMb = Number((fileObj.size / (1024 * 1024)).toFixed(2));
+
+        setUploadProgress(`Uploading file ${i + 1} of ${selectedFiles.length} (${fileObj.name})...`);
+
+        const [prevPut, vaultPut] = await Promise.all([
+          fetch(prep.preview_put_url, {
+            method: "PUT",
+            headers: { "Content-Type": contentType },
+            body: fileObj,
+          }),
+          fetch(prep.vault_put_url, {
+            method: "PUT",
+            headers: { "Content-Type": contentType },
+            body: fileObj,
+          }),
+        ]);
+
+        if (!prevPut.ok || !vaultPut.ok) {
+          throw new Error(`R2 upload failed on "${fileObj.name}".`);
+        }
+
+        uploadedItems.push({
+          title: stripExtension(fileObj.name) || `Item ${i + 1}`,
           media_type: mediaType,
-          preview_url: public_preview_url,
-          vault_object_key,
+          preview_url: prep.public_preview_url,
+          vault_object_key: prep.vault_object_key,
           file_size_mb: fileSizeMb,
-        }),
-      });
-
-      if (!saveRes.ok) {
-        const errData = await saveRes.json().catch(() => ({}));
-        throw new Error(errData.detail || "Failed to save media record");
+        });
       }
 
-      setUploadTitle("");
-      setUploadFile(null);
-      setShowUploadModal(false);
-      await fetchProfileAndMedia(session.access_token);
+      // 3. Save the set folder & child items in Supabase
+      setUploadProgress("Saving collection folder...");
+      if (uploadModalMode === "create") {
+        const createRes = await fetch(`${API_URL}/api/admin/create-set`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            title: setTitle.trim(),
+            cover_url: preparedCover.public_cover_url,
+            items: uploadedItems,
+          }),
+        });
+        if (!createRes.ok) {
+          const errData = await createRes.json().catch(() => ({}));
+          throw new Error(errData.detail || "Failed to save set folder");
+        }
+      } else if (uploadModalMode === "append" && selectedSetId) {
+        const appendRes = await fetch(`${API_URL}/api/admin/sets/${selectedSetId}/items`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ items: uploadedItems }),
+        });
+        if (!appendRes.ok) {
+          const errData = await appendRes.json().catch(() => ({}));
+          throw new Error(errData.detail || "Failed to add files to set");
+        }
+      }
+
+      setUploadModalMode(null);
+      setSetTitle("");
+      setCoverFile(null);
+      setSelectedFiles([]);
+      setUploadProgress("");
+      await fetchProfileAndSets(session.access_token);
     } catch (err) {
-      alert(err.message || "Error uploading editorial item.");
+      alert(err.message || "Error publishing editorial set.");
     } finally {
       setUploading(false);
     }
@@ -272,6 +363,8 @@ export default function App() {
     profile?.status === "active" ||
     profile?.is_subscribed === true;
 
+  const activeSet = setsList.find((s) => s.id === selectedSetId) || null;
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-zinc-950 text-white flex items-center justify-center">
@@ -285,21 +378,31 @@ export default function App() {
       {/* Top Navbar */}
       <header className="w-full border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <a href="/" className="text-lg font-bold tracking-tight text-white">
+          <button
+            type="button"
+            onClick={() => setSelectedSetId(null)}
+            className="text-lg font-bold tracking-tight text-white hover:text-zinc-200 transition"
+          >
             Shruti Editorial Studio
-          </a>
+          </button>
 
           {session && (
             <div className="flex items-center gap-3 sm:gap-4">
               {isAdmin && (
                 <button
-                  onClick={() => setShowUploadModal(true)}
+                  onClick={openCreateSetModal}
                   className="px-3.5 py-1.5 text-xs sm:text-sm font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition"
                 >
                   + Publish Set
                 </button>
               )}
-              <span className="text-xs sm:text-sm text-zinc-300 font-medium">Collections</span>
+              <button
+                type="button"
+                onClick={() => setSelectedSetId(null)}
+                className="text-xs sm:text-sm text-zinc-300 hover:text-white font-medium transition"
+              >
+                Collections
+              </button>
               <button
                 onClick={handleLogout}
                 className="px-3 py-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition"
@@ -387,16 +490,147 @@ export default function App() {
               </div>
             </div>
           </div>
-        ) : (
+        ) : activeSet ? (
+          /* INSIDE A SET FOLDER VIEW */
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-            {/* Membership Banner */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/80 border border-zinc-800 rounded-2xl p-5 mb-8">
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSetId(null)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-400 hover:text-indigo-300 mb-2 transition"
+                >
+                  ← Back to All Sets
+                </button>
+                <h1 className="text-xl sm:text-2xl font-bold text-white">{activeSet.title}</h1>
+                <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+                  {formatSetBadge(activeSet)} · Hover over lookbook reels to preview.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                {isAdmin && !activeSet.is_legacy && (
+                  <button
+                    onClick={openAppendFilesModal}
+                    className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-xl transition"
+                  >
+                    + Add Files to Set
+                  </button>
+                )}
+
+                {isUnlocked ? (
+                  <span className="inline-flex items-center px-4 py-2 text-xs sm:text-sm font-semibold text-emerald-300 bg-emerald-950/80 border border-emerald-800/70 rounded-xl">
+                    Active Member
+                  </span>
+                ) : (
+                  <button
+                    onClick={handleSubscribe}
+                    className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-zinc-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition shadow-lg"
+                  >
+                    Unlock All Downloads (₹17)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Grid of Photos & Videos Inside This Set */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+              {activeSet.items.map((item) => {
+                const mediaType = (item.media_type || item.type || "image").toLowerCase();
+                const isVideo = mediaType.includes("video");
+                const sizeLabel = formatFileSize(item);
+
+                return (
+                  <div
+                    key={item.id}
+                    className="group bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col shadow-lg"
+                  >
+                    <div className="relative aspect-[4/5] bg-zinc-950 overflow-hidden">
+                      {isVideo ? (
+                        <video
+                          src={item.preview_url}
+                          muted
+                          loop
+                          playsInline
+                          preload="metadata"
+                          onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.pause();
+                            e.currentTarget.currentTime = 0;
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <img
+                          src={item.preview_url}
+                          alt={item.title || "Editorial item"}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
+                        />
+                      )}
+
+                      {sizeLabel && (
+                        <span className="absolute top-3 right-3 px-2.5 py-1 text-[11px] font-medium bg-black/75 text-zinc-200 backdrop-blur rounded-md border border-white/10">
+                          {sizeLabel}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="p-4 flex items-center justify-between gap-3 bg-zinc-900">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-white truncate">
+                          {item.title || "Editorial Item"}
+                        </h3>
+                        <p className="text-xs text-zinc-400 capitalize mt-0.5">
+                          {isVideo ? "Lookbook Reel" : "Editorial Photo"}
+                        </p>
+                      </div>
+
+                      {isUnlocked ? (
+                        <button
+                          onClick={() => handleDownload(item)}
+                          disabled={downloadingId === item.id}
+                          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg transition"
+                        >
+                          <svg
+                            className="w-3.5 h-3.5"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            viewBox="0 0 24 24"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"
+                            />
+                          </svg>
+                          {downloadingId === item.id ? "Preparing..." : "Download"}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={handleSubscribe}
+                          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg transition"
+                        >
+                          Get Pass
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          /* ALL SETS / FOLDERS OVERVIEW */
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/80 border border-zinc-800 rounded-2xl p-5 mb-8">
               <div>
                 <h1 className="text-lg sm:text-xl font-bold text-white">
                   Editorial Photography Collections
                 </h1>
                 <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-                  Hover over lookbook reels to preview. Unlock full-resolution downloads with a 7-day pass.
+                  Open any editorial set folder to browse full-resolution photos and lookbook videos.
                 </p>
               </div>
 
@@ -414,161 +648,139 @@ export default function App() {
               )}
             </div>
 
-            {/* Editorial Grid */}
             {loadingData ? (
               <div className="text-center py-16 text-sm text-zinc-400">
-                Loading editorial collections...
+                Loading editorial sets...
               </div>
-            ) : mediaList.length === 0 ? (
+            ) : setsList.length === 0 ? (
               <div className="text-center py-16 text-sm text-zinc-500 border border-dashed border-zinc-800 rounded-2xl">
                 New editorial collections coming soon.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {mediaList.map((item) => {
-                  const mediaType = (item.media_type || item.type || "image").toLowerCase();
-                  const isVideo = mediaType.includes("video");
-                  const sizeLabel = formatFileSize(item);
-
-                  return (
-                    <div
-                      key={item.id}
-                      className="group bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col shadow-lg"
-                    >
-                      <div className="relative aspect-[4/5] bg-zinc-950 overflow-hidden">
-                        {isVideo ? (
-                          <video
-                            src={item.preview_url}
-                            muted
-                            loop
-                            playsInline
-                            preload="metadata"
-                            onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
-                            onMouseLeave={(e) => {
-                              e.currentTarget.pause();
-                              e.currentTarget.currentTime = 0;
-                            }}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <img
-                            src={item.preview_url}
-                            alt={item.title || "Editorial preview"}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
-                          />
-                        )}
-
-                        {sizeLabel && (
-                          <span className="absolute top-3 right-3 px-2.5 py-1 text-[11px] font-medium bg-black/75 text-zinc-200 backdrop-blur rounded-md border border-white/10">
-                            {sizeLabel}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="p-4 flex items-center justify-between gap-3 bg-zinc-900">
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-semibold text-white truncate">
-                            {item.title || "Editorial Portrait"}
-                          </h3>
-                          <p className="text-xs text-zinc-400 capitalize mt-0.5">
-                            {isVideo ? "Lookbook Reel" : "Editorial Photo"}
-                          </p>
-                        </div>
-
-                        {isUnlocked ? (
-                          <button
-                            onClick={() => handleDownload(item)}
-                            disabled={downloadingId === item.id}
-                            className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg transition"
-                          >
-                            <svg
-                              className="w-3.5 h-3.5"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              viewBox="0 0 24 24"
-                            >
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"
-                              />
-                            </svg>
-                            {downloadingId === item.id ? "Preparing..." : "Download"}
-                          </button>
-                        ) : (
-                          <button
-                            onClick={handleSubscribe}
-                            className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg transition"
-                          >
-                            <svg
-                              className="w-3.5 h-3.5 text-zinc-400"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              viewBox="0 0 24 24"
-                            >
-                              <rect x="5" y="11" width="14" height="10" rx="2" />
-                              <path d="M8 11V7a4 4 0 018 0v4" />
-                            </svg>
-                            Get Pass
-                          </button>
-                        )}
-                      </div>
+                {setsList.map((setItem) => (
+                  <div
+                    key={setItem.id}
+                    onClick={() => setSelectedSetId(setItem.id)}
+                    className="group cursor-pointer bg-zinc-900 border border-zinc-800 hover:border-indigo-500/70 rounded-2xl overflow-hidden flex flex-col shadow-lg transition"
+                  >
+                    <div className="relative aspect-[4/5] bg-zinc-950 overflow-hidden">
+                      <img
+                        src={setItem.cover_url}
+                        alt={setItem.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
+                      />
+                      <span className="absolute top-3 right-3 px-2.5 py-1 text-[11px] font-semibold bg-black/80 text-white backdrop-blur rounded-md border border-white/10">
+                        {formatSetBadge(setItem)}
+                      </span>
                     </div>
-                  );
-                })}
+
+                    <div className="p-4 flex items-center justify-between gap-3 bg-zinc-900">
+                      <div className="min-w-0">
+                        <h3 className="text-base font-bold text-white truncate">
+                          {setItem.title}
+                        </h3>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Editorial Set Folder
+                        </p>
+                      </div>
+
+                      <span className="shrink-0 inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 group-hover:bg-indigo-500 rounded-lg transition">
+                        Open Set →
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
         )}
       </main>
 
-      {/* Admin Publish Modal */}
-      {showUploadModal && (
+      {/* Admin Publish Set / Append Files Modal */}
+      {uploadModalMode && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-white">Publish New Editorial Item</h2>
+              <h2 className="text-lg font-bold text-white">
+                {uploadModalMode === "create"
+                  ? "Publish New Editorial Set"
+                  : `Add Files to "${activeSet?.title || "Set"}"`}
+              </h2>
               <button
-                onClick={() => setShowUploadModal(false)}
+                onClick={closeUploadModal}
+                disabled={uploading}
                 className="text-zinc-400 hover:text-white text-sm"
               >
                 ✕
               </button>
             </div>
 
-            <form onSubmit={handleAdminUpload} className="space-y-4">
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">Title</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Formal Portrait Series I"
-                  value={uploadTitle}
-                  onChange={(e) => setUploadTitle(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
+            <form onSubmit={handlePublishOrAppendSet} className="space-y-4">
+              {uploadModalMode === "create" && (
+                <>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      Set / Folder Title
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Series 1 — Studio Collection"
+                      value={setTitle}
+                      onChange={(e) => setSetTitle(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      1. Front Cover / Banner Picture
+                    </label>
+                    <input
+                      type="file"
+                      required
+                      accept="image/*,.avif,.heic,.heif,.jfif,.webp"
+                      onChange={(e) => setCoverFile(e.target.files?.[0] || null)}
+                      className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
+                    />
+                  </div>
+                </>
+              )}
 
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">
-                  Full-Resolution Photo or Lookbook Video
+                  {uploadModalMode === "create"
+                    ? "2. Photos & Videos Inside This Set (Select Multiple)"
+                    : "Select Photos & Videos to Add (Multiple Allowed)"}
                 </label>
                 <input
-                      type="file"
-                      required
-                      accept="image/*,video/*,.avif,.heic,.heif,.jfif,.webp"
-                      onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                      className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
+                  type="file"
+                  required
+                  multiple
+                  accept="image/*,video/*,.avif,.heic,.heif,.jfif,.webp"
+                  onChange={(e) => setSelectedFiles(Array.from(e.target.files || []))}
+                  className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
                 />
+                {selectedFiles.length > 0 && (
+                  <p className="text-[11px] text-emerald-400 mt-1.5">
+                    {selectedFiles.length} {selectedFiles.length === 1 ? "file" : "files"} selected
+                  </p>
+                )}
               </div>
+
+              {uploadProgress && (
+                <div className="px-3 py-2 text-xs text-indigo-300 bg-indigo-950/60 border border-indigo-800/60 rounded-lg">
+                  {uploadProgress}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowUploadModal(false)}
+                  onClick={closeUploadModal}
+                  disabled={uploading}
                   className="px-4 py-2 text-xs font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 rounded-lg"
                 >
                   Cancel
@@ -578,7 +790,11 @@ export default function App() {
                   disabled={uploading}
                   className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg"
                 >
-                  {uploading ? "Publishing..." : "Publish Item"}
+                  {uploading
+                    ? "Uploading..."
+                    : uploadModalMode === "create"
+                    ? "Publish Set"
+                    : "Add to Set"}
                 </button>
               </div>
             </form>

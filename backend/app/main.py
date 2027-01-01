@@ -2,6 +2,7 @@ import os
 import uuid
 import hmac
 import hashlib
+from typing import List, Optional
 from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, Depends, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,7 +38,6 @@ rzp = razorpay.Client(
 
 
 def get_user_access(user_id: str) -> dict:
-    # 1. Read role from 'profiles' table
     prof_res = (
         supabase.table("profiles")
         .select("id, email, role")
@@ -49,7 +49,6 @@ def get_user_access(user_id: str) -> dict:
     role = str(profile.get("role") or "user").strip().lower()
     is_admin = role == "admin"
 
-    # 2. Read status from 'subscriptions' table
     sub_res = (
         supabase.table("subscriptions")
         .select("status, current_period_end")
@@ -97,14 +96,17 @@ def verify_instamojo_mac(data: dict, salt: str) -> bool:
     return hmac.compare_digest(expected_mac, received_mac)
 
 
-class PrepareUploadReq(BaseModel):
-    preview_filename: str
-    preview_type: str
-    vault_filename: str
-    vault_type: str
+class FileUploadDescriptor(BaseModel):
+    filename: str
+    content_type: str
 
 
-class SaveMediaReq(BaseModel):
+class PrepareSetUploadReq(BaseModel):
+    cover: Optional[FileUploadDescriptor] = None
+    files: List[FileUploadDescriptor]
+
+
+class SetMediaItemInput(BaseModel):
     title: str
     media_type: str
     preview_url: str
@@ -112,50 +114,165 @@ class SaveMediaReq(BaseModel):
     file_size_mb: float
 
 
+class CreateSetReq(BaseModel):
+    title: str
+    cover_url: str
+    items: List[SetMediaItemInput]
+
+
+class AddSetItemsReq(BaseModel):
+    items: List[SetMediaItemInput]
+
+
 @app.get("/api/me")
 def get_my_status(user=Depends(get_current_user)):
     return get_user_access(user.id)
 
 
-@app.get("/api/media")
-def list_media():
-    res = (
-        supabase.table("media_items")
-        .select("id, title, media_type, preview_url, file_size_mb")
+@app.get("/api/sets")
+def list_sets():
+    sets_res = (
+        supabase.table("media_sets")
+        .select("id, title, cover_url, created_at")
         .order("created_at", desc=True)
         .execute()
     )
-    return res.data
+    items_res = (
+        supabase.table("media_items")
+        .select("id, set_id, title, media_type, preview_url, file_size_mb, created_at")
+        .order("created_at", desc=False)
+        .execute()
+    )
+
+    items_by_set = {}
+    ungrouped_items = []
+    for item in items_res.data or []:
+        sid = item.get("set_id")
+        if sid:
+            items_by_set.setdefault(sid, []).append(item)
+        else:
+            ungrouped_items.append(item)
+
+    result = []
+    for s in sets_res.data or []:
+        set_items = items_by_set.get(s["id"], [])
+        photo_count = sum(1 for i in set_items if "video" not in (i.get("media_type") or "").lower())
+        video_count = sum(1 for i in set_items if "video" in (i.get("media_type") or "").lower())
+        result.append({
+            "id": s["id"],
+            "title": s["title"],
+            "cover_url": s["cover_url"],
+            "created_at": s["created_at"],
+            "items": set_items,
+            "photo_count": photo_count,
+            "video_count": video_count,
+            "total_count": len(set_items),
+        })
+
+    # Keep any legacy single-file uploads visible as standalone folders
+    for legacy in ungrouped_items:
+        is_vid = "video" in (legacy.get("media_type") or "").lower()
+        result.append({
+            "id": f"legacy_{legacy['id']}",
+            "title": legacy["title"],
+            "cover_url": legacy["preview_url"],
+            "created_at": legacy.get("created_at"),
+            "items": [legacy],
+            "photo_count": 0 if is_vid else 1,
+            "video_count": 1 if is_vid else 0,
+            "total_count": 1,
+            "is_legacy": True,
+        })
+
+    return result
 
 
-@app.post("/api/admin/prepare-upload")
-def prepare_upload(req: PrepareUploadReq, admin=Depends(require_admin)):
-    uid = str(uuid.uuid4())[:8]
-    preview_key = f"{uid}_{req.preview_filename}"
-    vault_key = f"{uid}_{req.vault_filename}"
+@app.post("/api/admin/prepare-set-upload")
+def prepare_set_upload(req: PrepareSetUploadReq, admin=Depends(require_admin)):
+    cover_payload = None
+    if req.cover:
+        cover_uid = str(uuid.uuid4())[:8]
+        cover_key = f"cover_{cover_uid}_{req.cover.filename}"
+        cover_put_url = get_upload_url("media-previews", cover_key, req.cover.content_type)
+        public_cover_url = f"{os.getenv('R2_PUBLIC_PREVIEW_URL')}/{cover_key}"
+        cover_payload = {
+            "cover_put_url": cover_put_url,
+            "public_cover_url": public_cover_url,
+        }
 
-    preview_put_url = get_upload_url("media-previews", preview_key, req.preview_type)
-    vault_put_url = get_upload_url("media-vault", vault_key, req.vault_type)
-    public_preview_url = f"{os.getenv('R2_PUBLIC_PREVIEW_URL')}/{preview_key}"
+    prepared_files = []
+    for f in req.files:
+        uid = str(uuid.uuid4())[:8]
+        preview_key = f"{uid}_{f.filename}"
+        vault_key = f"{uid}_{f.filename}"
+        preview_put_url = get_upload_url("media-previews", preview_key, f.content_type)
+        vault_put_url = get_upload_url("media-vault", vault_key, f.content_type)
+        public_preview_url = f"{os.getenv('R2_PUBLIC_PREVIEW_URL')}/{preview_key}"
+        prepared_files.append({
+            "filename": f.filename,
+            "content_type": f.content_type,
+            "preview_put_url": preview_put_url,
+            "vault_put_url": vault_put_url,
+            "public_preview_url": public_preview_url,
+            "vault_object_key": vault_key,
+        })
 
     return {
-        "preview_put_url": preview_put_url,
-        "vault_put_url": vault_put_url,
-        "public_preview_url": public_preview_url,
-        "vault_object_key": vault_key,
+        "cover": cover_payload,
+        "files": prepared_files,
     }
 
 
-@app.post("/api/admin/save-media")
-def save_media(req: SaveMediaReq, admin=Depends(require_admin)):
-    supabase.table("media_items").insert({
-        "title": req.title,
-        "media_type": req.media_type,
-        "preview_url": req.preview_url,
-        "vault_object_key": req.vault_object_key,
-        "file_size_mb": req.file_size_mb,
-    }).execute()
-    return {"status": "saved"}
+@app.post("/api/admin/create-set")
+def create_set(req: CreateSetReq, admin=Depends(require_admin)):
+    if not req.items:
+        raise HTTPException(status_code=400, detail="Please attach at least one photo or video to the set.")
+
+    set_res = (
+        supabase.table("media_sets")
+        .insert({
+            "title": req.title.strip(),
+            "cover_url": req.cover_url,
+        })
+        .execute()
+    )
+    if not set_res.data:
+        raise HTTPException(status_code=500, detail="Failed to create set folder.")
+
+    set_id = set_res.data[0]["id"]
+    rows = [
+        {
+            "set_id": set_id,
+            "title": item.title,
+            "media_type": item.media_type,
+            "preview_url": item.preview_url,
+            "vault_object_key": item.vault_object_key,
+            "file_size_mb": item.file_size_mb,
+        }
+        for item in req.items
+    ]
+    supabase.table("media_items").insert(rows).execute()
+    return {"status": "created", "set_id": set_id, "count": len(rows)}
+
+
+@app.post("/api/admin/sets/{set_id}/items")
+def add_items_to_set(set_id: str, req: AddSetItemsReq, admin=Depends(require_admin)):
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No items provided.")
+
+    rows = [
+        {
+            "set_id": set_id,
+            "title": item.title,
+            "media_type": item.media_type,
+            "preview_url": item.preview_url,
+            "vault_object_key": item.vault_object_key,
+            "file_size_mb": item.file_size_mb,
+        }
+        for item in req.items
+    ]
+    supabase.table("media_items").insert(rows).execute()
+    return {"status": "added", "count": len(rows)}
 
 
 @app.post("/api/webhooks/instamojo")
