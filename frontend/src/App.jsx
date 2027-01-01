@@ -10,7 +10,7 @@ const supabase = createClient(
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
 // Replace with your live Instamojo Payment Link URL once created (e.g., https://imjo.in/xxxxxx)
-const INSTAMOJO_LINK = "https://imjo.in/your-link-code";
+const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
 
 function formatFileSize(item) {
   if (item.file_size) return item.file_size;

@@ -29,7 +29,7 @@ const POLICIES = {
     updated: "January 1, 2027",
     sections: [
       {
-        heading: "All-Access Editorial Pass — ₹13.00 / 7 Days",
+        heading: "All-Access Editorial Pass — ₹17.00 / 7 Days",
         body: "One simple membership unlocks high-resolution, watermark-free downloads across all published editorial photography sets and lookbooks for 7 days.",
       },
       {
@@ -52,7 +52,7 @@ const POLICIES = {
       },
       {
         heading: "3. Membership Billing",
-        body: "The All-Access Editorial Pass is priced at ₹13.00 INR for 7 days of full-resolution download access.",
+        body: "The All-Access Editorial Pass is priced at ₹17.00 INR for 7 days of full-resolution download access.",
       },
     ],
   },
@@ -84,7 +84,7 @@ const POLICIES = {
       },
       {
         heading: "2. Digital Content Refund Policy",
-        body: "Because Editorial Studio grants immediate access to downloadable high-resolution digital photography upon activation, completed ₹13.00 passes are non-refundable once download access has been provisioned.",
+        body: "Because Editorial Studio grants immediate access to downloadable high-resolution digital photography upon activation, completed ₹17.00 passes are non-refundable once download access has been provisioned.",
       },
       {
         heading: "3. Duplicate or Failed Transactions",
@@ -133,7 +133,7 @@ export function PublicHeroPricing() {
           </span>
         </div>
         <div className="flex items-baseline gap-1.5 mb-4">
-          <span className="text-3xl font-bold text-white">₹13.00</span>
+          <span className="text-3xl font-bold text-white">₹17.00</span>
           <span className="text-sm text-zinc-400">/ 7 days</span>
         </div>
         <ul className="space-y-2 text-sm text-zinc-300 border-t border-zinc-800 pt-4">
