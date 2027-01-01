@@ -1,399 +1,515 @@
+import hashlib
+import hmac
 import os
 import uuid
-import hmac
-import hashlib
+from datetime import datetime, timezone
 from typing import List, Optional
-from datetime import datetime, timedelta, timezone
-from fastapi import FastAPI, Depends, HTTPException, Header, Request
+
+import boto3
+from botocore.config import Config
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from supabase import create_client, Client
-import razorpay
-from dotenv import load_dotenv
-from .r2 import get_upload_url, get_download_url
+from supabase import Client, create_client
 
-load_dotenv()
+# ---------------------------------------------------------------------------
+# Environment Configuration
+# ---------------------------------------------------------------------------
+SUPABASE_URL = os.environ["SUPABASE_URL"]
+SUPABASE_SERVICE_ROLE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 
-app = FastAPI()
+R2_ENDPOINT_URL = os.environ["R2_ENDPOINT_URL"]
+R2_ACCESS_KEY_ID = os.environ["R2_ACCESS_KEY_ID"]
+R2_SECRET_ACCESS_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
+PREVIEW_BUCKET = os.getenv("R2_PREVIEW_BUCKET", "media-previews")
+VAULT_BUCKET = os.getenv("R2_VAULT_BUCKET", "media-vault")
+R2_PUBLIC_PREVIEW_URL = os.environ["R2_PUBLIC_PREVIEW_URL"].rstrip("/")
+
+INSTAMOJO_SALT = os.getenv("INSTAMOJO_SALT", "")
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5173,https://singh-editorial-studios.vercel.app",
+    ).split(",")
+    if origin.strip()
+]
+
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+
+r2_client = boto3.client(
+    "s3",
+    endpoint_url=R2_ENDPOINT_URL,
+    aws_access_key_id=R2_ACCESS_KEY_ID,
+    aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+    config=Config(signature_version="s3v4"),
+    region_name="auto",
+)
+
+app = FastAPI(title="Singh Editorial Studio API", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "https://singh-editorial-studios.vercel.app",
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-supabase: Client = create_client(
-    os.getenv("SUPABASE_URL"),
-    os.getenv("SUPABASE_SERVICE_KEY"),
-)
 
-rzp = razorpay.Client(
-    auth=(os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET"))
-)
+# ---------------------------------------------------------------------------
+# Helpers & Auth Dependencies
+# ---------------------------------------------------------------------------
+def _delete_r2_keys(bucket: str, keys: List[Optional[str]]) -> None:
+    """Batch-delete non-empty object keys from a Cloudflare R2 bucket."""
+    valid_keys = [k for k in set(keys) if k]
+    if not valid_keys:
+        return
+    for i in range(0, len(valid_keys), 1000):
+        chunk = valid_keys[i : i + 1000]
+        r2_client.delete_objects(
+            Bucket=bucket,
+            Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
+        )
 
 
-def get_user_access(user_id: str) -> dict:
-    prof_res = (
+def _extract_bearer_token(authorization: Optional[str]) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Bearer token")
+    return authorization.split(" ", 1)[1].strip()
+
+
+def get_current_user(authorization: Optional[str] = Header(None)):
+    token = _extract_bearer_token(authorization)
+    try:
+        user_res = supabase.auth.get_user(token)
+        if not user_res or not user_res.user:
+            raise HTTPException(status_code=401, detail="Invalid or expired session")
+        return user_res.user
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Authentication failed") from exc
+
+
+def verify_admin(user=Depends(get_current_user)):
+    profile_res = (
         supabase.table("profiles")
-        .select("id, email, role")
-        .eq("id", user_id)
-        .limit(1)
+        .select("id, role")
+        .eq("id", user.id)
+        .single()
         .execute()
     )
-    profile = prof_res.data[0] if prof_res.data else {}
-    role = str(profile.get("role") or "user").strip().lower()
-    is_admin = role == "admin"
-
-    sub_res = (
-        supabase.table("subscriptions")
-        .select("status, current_period_end")
-        .eq("user_id", user_id)
-        .eq("status", "active")
-        .limit(1)
-        .execute()
-    )
-    active_sub = sub_res.data[0] if sub_res.data else None
-    sub_status = "active" if active_sub else "inactive"
-
-    return {
-        "id": user_id,
-        "email": profile.get("email"),
-        "role": role,
-        "is_admin": is_admin,
-        "subscription_status": sub_status,
-        "is_subscribed": is_admin or (sub_status == "active"),
-        "current_period_end": active_sub.get("current_period_end") if active_sub else None,
-    }
-
-
-def get_current_user(authorization: str = Header(...)):
-    token = authorization.replace("Bearer ", "")
-    res = supabase.auth.get_user(token)
-    if not res or not res.user:
-        raise HTTPException(status_code=401, detail="Please log in first")
-    return res.user
-
-
-def require_admin(user=Depends(get_current_user)):
-    access = get_user_access(user.id)
-    if not access["is_admin"]:
-        raise HTTPException(status_code=403, detail="Admin access required")
+    if not profile_res.data or profile_res.data.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin privileges required")
     return user
 
 
-def verify_instamojo_mac(data: dict, salt: str) -> bool:
-    received_mac = data.get("mac", "")
-    sorted_values = [
-        str(v) for k, v in sorted(data.items(), key=lambda x: x[0].lower()) if k != "mac"
-    ]
-    message = "|".join(sorted_values).encode("utf-8")
-    expected_mac = hmac.new(salt.encode("utf-8"), message, hashlib.sha1).hexdigest()
-    return hmac.compare_digest(expected_mac, received_mac)
-
-
-class FileUploadDescriptor(BaseModel):
+# ---------------------------------------------------------------------------
+# Pydantic Schemas
+# ---------------------------------------------------------------------------
+class FileSpec(BaseModel):
     filename: str
     content_type: str
 
 
-class PrepareSetUploadReq(BaseModel):
-    cover: Optional[FileUploadDescriptor] = None
-    files: List[FileUploadDescriptor]
+class PrepareSetUploadRequest(BaseModel):
+    cover: Optional[FileSpec] = None
+    items: List[FileSpec] = []
 
 
-class SetMediaItemInput(BaseModel):
+class MediaItemInput(BaseModel):
+    title: Optional[str] = None
+    media_type: str = "image"
+    preview_key: str
+    vault_key: str
+
+
+class CreateSetRequest(BaseModel):
     title: str
-    media_type: str
-    preview_url: str
-    vault_object_key: str
-    file_size_mb: float
+    description: Optional[str] = ""
+    cover_key: Optional[str] = None
+    items: List[MediaItemInput]
 
 
-class CreateSetReq(BaseModel):
-    title: str
-    cover_url: str
-    items: List[SetMediaItemInput]
+class AppendSetItemsRequest(BaseModel):
+    items: List[MediaItemInput]
 
 
-class AddSetItemsReq(BaseModel):
-    items: List[SetMediaItemInput]
+class UpdateSetRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    cover_key: Optional[str] = None
 
 
-@app.get("/api/me")
-def get_my_status(user=Depends(get_current_user)):
-    return get_user_access(user.id)
+# ---------------------------------------------------------------------------
+# Health Check
+# ---------------------------------------------------------------------------
+@app.get("/health")
+def health_check():
+    return {"status": "ok", "studio": "Singh Editorial Studio"}
 
 
-@app.get("/api/sets")
-def list_sets():
-    sets_res = (
-        supabase.table("media_sets")
-        .select("id, title, cover_url, created_at")
-        .order("created_at", desc=True)
-        .execute()
-    )
-    items_res = (
-        supabase.table("media_items")
-        .select("id, set_id, title, media_type, preview_url, file_size_mb, created_at")
-        .order("created_at", desc=False)
-        .execute()
-    )
+# ---------------------------------------------------------------------------
+# Admin Endpoints: Create, Append, Edit & Delete Sets / Items
+# ---------------------------------------------------------------------------
+@app.post("/admin/prepare-set-upload")
+def prepare_set_upload(
+    payload: PrepareSetUploadRequest, admin=Depends(verify_admin)
+):
+    batch_id = uuid.uuid4().hex
+    cover_upload = None
 
-    items_by_set = {}
-    ungrouped_items = []
-    for item in items_res.data or []:
-        sid = item.get("set_id")
-        if sid:
-            items_by_set.setdefault(sid, []).append(item)
-        else:
-            ungrouped_items.append(item)
-
-    result = []
-    for s in sets_res.data or []:
-        set_items = items_by_set.get(s["id"], [])
-        photo_count = sum(1 for i in set_items if "video" not in (i.get("media_type") or "").lower())
-        video_count = sum(1 for i in set_items if "video" in (i.get("media_type") or "").lower())
-        result.append({
-            "id": s["id"],
-            "title": s["title"],
-            "cover_url": s["cover_url"],
-            "created_at": s["created_at"],
-            "items": set_items,
-            "photo_count": photo_count,
-            "video_count": video_count,
-            "total_count": len(set_items),
-        })
-
-    # Keep any legacy single-file uploads visible as standalone folders
-    for legacy in ungrouped_items:
-        is_vid = "video" in (legacy.get("media_type") or "").lower()
-        result.append({
-            "id": f"legacy_{legacy['id']}",
-            "title": legacy["title"],
-            "cover_url": legacy["preview_url"],
-            "created_at": legacy.get("created_at"),
-            "items": [legacy],
-            "photo_count": 0 if is_vid else 1,
-            "video_count": 1 if is_vid else 0,
-            "total_count": 1,
-            "is_legacy": True,
-        })
-
-    return result
-
-
-@app.post("/api/admin/prepare-set-upload")
-def prepare_set_upload(req: PrepareSetUploadReq, admin=Depends(require_admin)):
-    cover_payload = None
-    if req.cover:
-        cover_uid = str(uuid.uuid4())[:8]
-        cover_key = f"cover_{cover_uid}_{req.cover.filename}"
-        cover_put_url = get_upload_url("media-previews", cover_key, req.cover.content_type)
-        public_cover_url = f"{os.getenv('R2_PUBLIC_PREVIEW_URL')}/{cover_key}"
-        cover_payload = {
-            "cover_put_url": cover_put_url,
-            "public_cover_url": public_cover_url,
+    if payload.cover:
+        ext = os.path.splitext(payload.cover.filename)[1] or ".jpg"
+        cover_key = f"covers/{batch_id}_{uuid.uuid4().hex}{ext}"
+        cover_put_url = r2_client.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": PREVIEW_BUCKET,
+                "Key": cover_key,
+                "ContentType": payload.cover.content_type,
+            },
+            ExpiresIn=3600,
+        )
+        cover_upload = {
+            "cover_key": cover_key,
+            "put_url": cover_put_url,
+            "public_url": f"{R2_PUBLIC_PREVIEW_URL}/{cover_key}",
         }
 
-    prepared_files = []
-    for f in req.files:
-        uid = str(uuid.uuid4())[:8]
-        preview_key = f"{uid}_{f.filename}"
-        vault_key = f"{uid}_{f.filename}"
-        preview_put_url = get_upload_url("media-previews", preview_key, f.content_type)
-        vault_put_url = get_upload_url("media-vault", vault_key, f.content_type)
-        public_preview_url = f"{os.getenv('R2_PUBLIC_PREVIEW_URL')}/{preview_key}"
-        prepared_files.append({
-            "filename": f.filename,
-            "content_type": f.content_type,
-            "preview_put_url": preview_put_url,
-            "vault_put_url": vault_put_url,
-            "public_preview_url": public_preview_url,
-            "vault_object_key": vault_key,
-        })
+    item_uploads = []
+    for item in payload.items:
+        ext = os.path.splitext(item.filename)[1] or ".jpg"
+        item_uuid = uuid.uuid4().hex
+        preview_key = f"previews/{batch_id}/{item_uuid}{ext}"
+        vault_key = f"vault/{batch_id}/{item_uuid}{ext}"
 
-    return {
-        "cover": cover_payload,
-        "files": prepared_files,
-    }
+        preview_put_url = r2_client.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": PREVIEW_BUCKET,
+                "Key": preview_key,
+                "ContentType": item.content_type,
+            },
+            ExpiresIn=3600,
+        )
+        vault_put_url = r2_client.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": VAULT_BUCKET,
+                "Key": vault_key,
+                "ContentType": item.content_type,
+            },
+            ExpiresIn=3600,
+        )
+        item_uploads.append(
+            {
+                "filename": item.filename,
+                "preview_key": preview_key,
+                "preview_put_url": preview_put_url,
+                "preview_public_url": f"{R2_PUBLIC_PREVIEW_URL}/{preview_key}",
+                "vault_key": vault_key,
+                "vault_put_url": vault_put_url,
+            }
+        )
+
+    return {"cover": cover_upload, "items": item_uploads}
 
 
-@app.post("/api/admin/create-set")
-def create_set(req: CreateSetReq, admin=Depends(require_admin)):
-    if not req.items:
-        raise HTTPException(status_code=400, detail="Please attach at least one photo or video to the set.")
+@app.post("/admin/create-set")
+def create_set(payload: CreateSetRequest, admin=Depends(verify_admin)):
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="At least one media item is required")
+
+    cover_key = payload.cover_key or payload.items[0].preview_key
+    cover_url = f"{R2_PUBLIC_PREVIEW_URL}/{cover_key}"
 
     set_res = (
         supabase.table("media_sets")
-        .insert({
-            "title": req.title.strip(),
-            "cover_url": req.cover_url,
-        })
+        .insert(
+            {
+                "title": payload.title.strip(),
+                "description": (payload.description or "").strip(),
+                "cover_key": cover_key,
+                "cover_url": cover_url,
+            }
+        )
         .execute()
     )
     if not set_res.data:
-        raise HTTPException(status_code=500, detail="Failed to create set folder.")
+        raise HTTPException(status_code=500, detail="Failed to create set record")
 
-    set_id = set_res.data[0]["id"]
-    rows = [
-        {
-            "set_id": set_id,
-            "title": item.title,
-            "media_type": item.media_type,
-            "preview_url": item.preview_url,
-            "vault_object_key": item.vault_object_key,
-            "file_size_mb": item.file_size_mb,
-        }
-        for item in req.items
-    ]
-    supabase.table("media_items").insert(rows).execute()
-    return {"status": "created", "set_id": set_id, "count": len(rows)}
-
-
-@app.post("/api/admin/sets/{set_id}/items")
-def add_items_to_set(set_id: str, req: AddSetItemsReq, admin=Depends(require_admin)):
-    if not req.items:
-        raise HTTPException(status_code=400, detail="No items provided.")
+    created_set = set_res.data[0]
+    set_id = created_set["id"]
 
     rows = [
         {
             "set_id": set_id,
-            "title": item.title,
+            "title": item.title or payload.title.strip(),
             "media_type": item.media_type,
-            "preview_url": item.preview_url,
-            "vault_object_key": item.vault_object_key,
-            "file_size_mb": item.file_size_mb,
+            "preview_key": item.preview_key,
+            "preview_url": f"{R2_PUBLIC_PREVIEW_URL}/{item.preview_key}",
+            "vault_key": item.vault_key,
         }
-        for item in req.items
+        for item in payload.items
     ]
-    supabase.table("media_items").insert(rows).execute()
-    return {"status": "added", "count": len(rows)}
+    items_res = supabase.table("media_items").insert(rows).execute()
+
+    return {"set": created_set, "items": items_res.data or []}
 
 
+@app.post("/admin/sets/{set_id}/items")
+def append_items_to_set(
+    set_id: str, payload: AppendSetItemsRequest, admin=Depends(verify_admin)
+):
+    existing_set = (
+        supabase.table("media_sets")
+        .select("id, title, cover_key")
+        .eq("id", set_id)
+        .single()
+        .execute()
+    )
+    if not existing_set.data:
+        raise HTTPException(status_code=404, detail="Published set not found")
+
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="No items provided to append")
+
+    rows = [
+        {
+            "set_id": set_id,
+            "title": item.title or existing_set.data["title"],
+            "media_type": item.media_type,
+            "preview_key": item.preview_key,
+            "preview_url": f"{R2_PUBLIC_PREVIEW_URL}/{item.preview_key}",
+            "vault_key": item.vault_key,
+        }
+        for item in payload.items
+    ]
+    inserted = supabase.table("media_items").insert(rows).execute()
+
+    if not existing_set.data.get("cover_key") and rows:
+        first_key = rows[0]["preview_key"]
+        supabase.table("media_sets").update(
+            {
+                "cover_key": first_key,
+                "cover_url": f"{R2_PUBLIC_PREVIEW_URL}/{first_key}",
+            }
+        ).eq("id", set_id).execute()
+
+    return {"status": "appended", "set_id": set_id, "items": inserted.data or []}
+
+
+@app.patch("/admin/sets/{set_id}")
+def update_publish_set(
+    set_id: str, payload: UpdateSetRequest, admin=Depends(verify_admin)
+):
+    existing = (
+        supabase.table("media_sets")
+        .select("id, cover_key")
+        .eq("id", set_id)
+        .single()
+        .execute()
+    )
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="Published set not found")
+
+    updates = {}
+    if payload.title is not None:
+        updates["title"] = payload.title.strip()
+    if payload.description is not None:
+        updates["description"] = payload.description.strip()
+    if payload.cover_key is not None:
+        updates["cover_key"] = payload.cover_key
+        updates["cover_url"] = f"{R2_PUBLIC_PREVIEW_URL}/{payload.cover_key}"
+        old_cover = existing.data.get("cover_key")
+        if old_cover and old_cover != payload.cover_key:
+            _delete_r2_keys(PREVIEW_BUCKET, [old_cover])
+
+    if not updates:
+        return {"status": "no_changes", "set": existing.data}
+
+    res = (
+        supabase.table("media_sets")
+        .update(updates)
+        .eq("id", set_id)
+        .execute()
+    )
+    return {"status": "updated", "set": res.data[0] if res.data else updates}
+
+
+@app.delete("/admin/sets/{set_id}")
+def delete_publish_set(set_id: str, admin=Depends(verify_admin)):
+    set_res = (
+        supabase.table("media_sets")
+        .select("id, cover_key")
+        .eq("id", set_id)
+        .single()
+        .execute()
+    )
+    if not set_res.data:
+        raise HTTPException(status_code=404, detail="Published set not found")
+
+    items_res = (
+        supabase.table("media_items")
+        .select("id, preview_key, vault_key")
+        .eq("set_id", set_id)
+        .execute()
+    )
+    items = items_res.data or []
+
+    preview_keys = [set_res.data.get("cover_key")] + [
+        item.get("preview_key") for item in items
+    ]
+    vault_keys = [item.get("vault_key") for item in items]
+
+    _delete_r2_keys(PREVIEW_BUCKET, preview_keys)
+    _delete_r2_keys(VAULT_BUCKET, vault_keys)
+
+    supabase.table("media_items").delete().eq("set_id", set_id).execute()
+    supabase.table("media_sets").delete().eq("id", set_id).execute()
+
+    return {"status": "deleted", "set_id": set_id, "removed_items": len(items)}
+
+
+@app.delete("/admin/items/{item_id}")
+def delete_media_item(item_id: str, admin=Depends(verify_admin)):
+    item_res = (
+        supabase.table("media_items")
+        .select("id, set_id, preview_key, vault_key")
+        .eq("id", item_id)
+        .single()
+        .execute()
+    )
+    if not item_res.data:
+        raise HTTPException(status_code=404, detail="Media item not found")
+
+    item = item_res.data
+    set_id = item.get("set_id")
+    preview_key = item.get("preview_key")
+
+    _delete_r2_keys(PREVIEW_BUCKET, [preview_key])
+    _delete_r2_keys(VAULT_BUCKET, [item.get("vault_key")])
+
+    supabase.table("media_items").delete().eq("id", item_id).execute()
+
+    parent_set = (
+        supabase.table("media_sets")
+        .select("id, cover_key")
+        .eq("id", set_id)
+        .single()
+        .execute()
+    )
+    if parent_set.data and parent_set.data.get("cover_key") == preview_key:
+        remaining = (
+            supabase.table("media_items")
+            .select("preview_key, preview_url")
+            .eq("set_id", set_id)
+            .limit(1)
+            .execute()
+        )
+        if remaining.data:
+            supabase.table("media_sets").update(
+                {
+                    "cover_key": remaining.data[0]["preview_key"],
+                    "cover_url": remaining.data[0]["preview_url"],
+                }
+            ).eq("id", set_id).execute()
+        else:
+            supabase.table("media_sets").update(
+                {"cover_key": None, "cover_url": None}
+            ).eq("id", set_id).execute()
+
+    return {"status": "deleted", "item_id": item_id, "set_id": set_id}
+
+
+# ---------------------------------------------------------------------------
+# Subscriber Download Endpoint
+# ---------------------------------------------------------------------------
+@app.post("/api/media/{media_id}/download")
+def download_vault_media(media_id: str, user=Depends(get_current_user)):
+    profile_res = (
+        supabase.table("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .single()
+        .execute()
+    )
+    is_admin = bool(profile_res.data and profile_res.data.get("role") == "admin")
+
+    if not is_admin:
+        sub_res = (
+            supabase.table("subscriptions")
+            .select("status")
+            .eq("user_id", user.id)
+            .eq("status", "active")
+            .limit(1)
+            .execute()
+        )
+        if not sub_res.data:
+            raise HTTPException(
+                status_code=403, detail="Active membership required for full-res access"
+            )
+
+    item_res = (
+        supabase.table("media_items")
+        .select("id, vault_key, title")
+        .eq("id", media_id)
+        .single()
+        .execute()
+    )
+    if not item_res.data:
+        raise HTTPException(status_code=404, detail="Media item not found")
+
+    vault_key = item_res.data["vault_key"]
+    signed_url = r2_client.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": VAULT_BUCKET, "Key": vault_key},
+        ExpiresIn=300,
+    )
+    return {"download_url": signed_url, "title": item_res.data.get("title")}
+
+
+# ---------------------------------------------------------------------------
+# Instamojo Payment Webhook
+# ---------------------------------------------------------------------------
 @app.post("/api/webhooks/instamojo")
 async def instamojo_webhook(request: Request):
-    form = await request.form()
-    payload = dict(form)
+    form_data = await request.form()
+    data = dict(form_data)
+    mac_provided = data.pop("mac", "")
 
-    salt = os.getenv("INSTAMOJO_SALT", "").strip()
-    if salt and not verify_instamojo_mac(payload, salt):
-        raise HTTPException(status_code=400, detail="Invalid Instamojo MAC signature")
+    if INSTAMOJO_SALT:
+        sorted_vals = "|".join(str(data[k]) for k in sorted(data.keys()))
+        mac_calculated = hmac.new(
+            INSTAMOJO_SALT.encode("utf-8"),
+            sorted_vals.encode("utf-8"),
+            hashlib.sha1,
+        ).hexdigest()
+        if not hmac.compare_digest(mac_provided, mac_calculated):
+            raise HTTPException(status_code=400, detail="Invalid Instamojo MAC signature")
 
-    if payload.get("status") == "Credit":
-        buyer_email = payload.get("buyer")
-        payment_id = payload.get("payment_id")
+    status = data.get("status", "")
+    buyer_email = (data.get("buyer") or data.get("buyer_email") or "").strip().lower()
+    payment_id = data.get("payment_id", "")
 
-        if buyer_email:
-            prof_res = (
-                supabase.table("profiles")
-                .select("id")
-                .eq("email", buyer_email)
-                .limit(1)
-                .execute()
-            )
-            if prof_res.data:
-                user_id = prof_res.data[0]["id"]
-                now = datetime.now(timezone.utc)
-                period_end = (now + timedelta(days=7)).isoformat()
+    if status == "Credit" and buyer_email:
+        profile_res = (
+            supabase.table("profiles")
+            .select("id")
+            .eq("email", buyer_email)
+            .limit(1)
+            .execute()
+        )
+        if profile_res.data:
+            user_id = profile_res.data[0]["id"]
+            supabase.table("subscriptions").upsert(
+                {
+                    "user_id": user_id,
+                    "status": "active",
+                    "payment_id": payment_id,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+                on_conflict="user_id",
+            ).execute()
 
-                existing = (
-                    supabase.table("subscriptions")
-                    .select("id")
-                    .eq("user_id", user_id)
-                    .limit(1)
-                    .execute()
-                )
-                if existing.data:
-                    supabase.table("subscriptions").update({
-                        "status": "active",
-                        "razorpay_subscription_id": payment_id,
-                        "current_period_end": period_end,
-                        "updated_at": now.isoformat(),
-                    }).eq("user_id", user_id).execute()
-                else:
-                    supabase.table("subscriptions").insert({
-                        "user_id": user_id,
-                        "razorpay_subscription_id": payment_id,
-                        "plan_id": "instamojo_7day",
-                        "status": "active",
-                        "current_period_end": period_end,
-                    }).execute()
-
-    return {"status": "ok"}
-
-
-@app.post("/api/subscriptions/create")
-def create_subscription(user=Depends(get_current_user)):
-    sub = rzp.subscription.create({
-        "plan_id": os.getenv("RAZORPAY_PLAN_ID"),
-        "total_count": 12,
-        "customer_notify": 1,
-        "notes": {"user_id": user.id},
-    })
-    supabase.table("subscriptions").insert({
-        "user_id": user.id,
-        "razorpay_subscription_id": sub["id"],
-        "plan_id": os.getenv("RAZORPAY_PLAN_ID"),
-        "status": sub["status"],
-    }).execute()
-    return {
-        "subscription_id": sub["id"],
-        "key_id": os.getenv("RAZORPAY_KEY_ID"),
-    }
-
-
-@app.post("/api/webhooks/razorpay")
-async def razorpay_webhook(request: Request, x_razorpay_signature: str = Header(...)):
-    body = await request.body()
-    expected = hmac.new(
-        os.getenv("RAZORPAY_WEBHOOK_SECRET").encode(),
-        body,
-        hashlib.sha256,
-    ).hexdigest()
-
-    if not hmac.compare_digest(expected, x_razorpay_signature):
-        raise HTTPException(status_code=400, detail="Invalid signature")
-
-    payload = await request.json()
-    event = payload.get("event")
-
-    if event in ("subscription.activated", "subscription.charged", "subscription.halted", "subscription.cancelled"):
-        sub_entity = payload["payload"]["subscription"]["entity"]
-        period_end = None
-        if sub_entity.get("current_end"):
-            period_end = datetime.fromtimestamp(sub_entity["current_end"], tz=timezone.utc).isoformat()
-
-        supabase.table("subscriptions").update({
-            "status": sub_entity["status"],
-            "current_period_end": period_end,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("razorpay_subscription_id", sub_entity["id"]).execute()
-
-    return {"status": "ok"}
-
-
-@app.post("/api/media/{media_id}/download")
-def download_media(media_id: str, user=Depends(get_current_user)):
-    access = get_user_access(user.id)
-    if not access["is_subscribed"]:
-        raise HTTPException(status_code=403, detail="Subscription required")
-
-    media = supabase.table("media_items").select("*").eq("id", media_id).single().execute()
-    if not media.data:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    key = media.data["vault_object_key"]
-    clean_filename = key.split("_", 1)[-1]
-    signed_url = get_download_url(key, clean_filename)
-
-    supabase.table("download_logs").insert({
-        "user_id": user.id,
-        "media_id": media_id,
-    }).execute()
-
-    return {"download_url": signed_url}
+    return {"received": True}

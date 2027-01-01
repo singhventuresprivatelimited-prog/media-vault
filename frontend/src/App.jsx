@@ -1,809 +1,1286 @@
-import React, { useState, useEffect, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { PublicHeroPricing, ComplianceFooter } from "./components/ComplianceAndPricing";
 
-const supabase = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_ANON_KEY
-);
-
-const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const API_BASE = import.meta.env.VITE_API_URL;
 const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
+const CONSENT_VERSION = "v1.0-2027-01";
 
-function formatFileSize(item) {
-  if (typeof item.file_size_mb === "number") return `${item.file_size_mb.toFixed(2)} MB`;
-  if (item.file_size) return item.file_size;
-  if (!item.size_bytes) return null;
-  const mb = item.size_bytes / (1024 * 1024);
-  return `${mb.toFixed(2)} MB`;
-}
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-function formatSetBadge(setItem) {
-  const parts = [];
-  if (setItem.photo_count > 0) {
-    parts.push(`${setItem.photo_count} ${setItem.photo_count === 1 ? "Photo" : "Photos"}`);
-  }
-  if (setItem.video_count > 0) {
-    parts.push(`${setItem.video_count} ${setItem.video_count === 1 ? "Video" : "Videos"}`);
-  }
-  return parts.length > 0 ? parts.join(" · ") : `${setItem.total_count || 0} Files`;
-}
+// ---------------------------------------------------------------------------
+// 1. Hero & Subscription Pricing Card (with 18+ Acknowledgment Gate)
+// ---------------------------------------------------------------------------
+function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
+  const [isAgeConfirmed, setIsAgeConfirmed] = useState(false);
+  const [consentError, setConsentError] = useState("");
+  const [processing, setProcessing] = useState(false);
 
-function stripExtension(filename) {
-  return filename.replace(/\.[^/.]+$/, "");
-}
-
-export default function App() {
-  const [session, setSession] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
-
-  // Auth form state
-  const [isSignUp, setIsSignUp] = useState(false);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [authError, setAuthError] = useState("");
-  const [authMessage, setAuthMessage] = useState("");
-  const [submittingAuth, setSubmittingAuth] = useState(false);
-
-  // User profile & sets state
-  const [profile, setProfile] = useState(null);
-  const [setsList, setSetsList] = useState([]);
-  const [selectedSetId, setSelectedSetId] = useState(null);
-  const [loadingData, setLoadingData] = useState(false);
-  const [downloadingId, setDownloadingId] = useState(null);
-
-  // Admin modal state (create new set OR add files to existing set)
-  const [uploadModalMode, setUploadModalMode] = useState(null); // "create" | "append" | null
-  const [setTitle, setSetTitle] = useState("");
-  const [coverFile, setCoverFile] = useState(null);
-  const [selectedFiles, setSelectedFiles] = useState([]);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState("");
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
-      setSession(currentSession);
-      setAuthLoading(false);
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, updatedSession) => {
-      setSession(updatedSession);
-      setAuthLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
-  }, []);
-
-  const fetchProfileAndSets = useCallback(async (accessToken) => {
-    if (!accessToken) return;
-    setLoadingData(true);
-    try {
-      const headers = { Authorization: `Bearer ${accessToken}` };
-      const [meRes, setsRes] = await Promise.all([
-        fetch(`${API_URL}/api/me`, { headers }),
-        fetch(`${API_URL}/api/sets`, { headers }),
-      ]);
-
-      if (meRes.ok) {
-        const meData = await meRes.json();
-        setProfile(meData);
-      }
-
-      if (setsRes.ok) {
-        const setsData = await setsRes.json();
-        setSetsList(Array.isArray(setsData) ? setsData : []);
-      }
-    } catch (err) {
-      console.error("Failed to fetch studio sets:", err);
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (session?.access_token) {
-      fetchProfileAndSets(session.access_token);
-    } else {
-      setProfile(null);
-      setSetsList([]);
-      setSelectedSetId(null);
-    }
-  }, [session, fetchProfileAndSets]);
-
-  const handleAuthSubmit = async (e) => {
-    e.preventDefault();
-    setAuthError("");
-    setAuthMessage("");
-    setSubmittingAuth(true);
-
-    try {
-      if (isSignUp) {
-        const { data, error } = await supabase.auth.signUp({ email, password });
-        if (error) throw error;
-        if (!data.session) {
-          setAuthMessage("Account created! Check your email to confirm, or switch to Log In.");
-        }
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-      }
-    } catch (err) {
-      setAuthError(err.message || "Authentication failed.");
-    } finally {
-      setSubmittingAuth(false);
-    }
+  const handleCheckboxChange = (e) => {
+    setIsAgeConfirmed(e.target.checked);
+    if (e.target.checked) setConsentError("");
   };
 
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    setSession(null);
-    setProfile(null);
-    setSetsList([]);
-    setSelectedSetId(null);
-  };
+  const handleSubscribe = async () => {
+    if (!session?.user) {
+      onOpenAuth();
+      return;
+    }
 
-  const handleSubscribe = () => {
-    if (!session?.user) return;
-    const params = new URLSearchParams({
-      data_email: session.user.email || "",
-      data_readonly: "data_email",
-    });
-    window.open(`${INSTAMOJO_LINK}?${params.toString()}`, "_blank", "noopener,noreferrer");
-  };
+    if (!isAgeConfirmed) {
+      setConsentError(
+        "Please confirm that you are 18 years or older before subscribing."
+      );
+      return;
+    }
 
-  const handleDownload = async (mediaItem) => {
-    if (!session?.access_token) return;
-    setDownloadingId(mediaItem.id);
-
+    setProcessing(true);
     try {
-      const res = await fetch(`${API_URL}/api/media/${mediaItem.id}/download`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-        },
+      const { error } = await supabase
+        .from("profiles")
+        .update({
+          age_18_confirmed_at: new Date().toISOString(),
+          age_consent_version: CONSENT_VERSION,
+        })
+        .eq("id", session.user.id);
+
+      if (error) {
+        console.warn("Could not log 18+ timestamp:", error.message);
+      }
+
+      const params = new URLSearchParams({
+        data_email: session.user.email || "",
+        data_readonly: "data_email",
       });
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        alert(errData.detail || "Active membership required to download.");
-        return;
-      }
-
-      const data = await res.json();
-      const targetUrl = data.download_url || data.url;
-      if (targetUrl) {
-        const link = document.createElement("a");
-        link.href = targetUrl;
-        link.download = mediaItem.title || "shruti-editorial-download";
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
-    } catch (err) {
-      console.error("Download error:", err);
-      alert("Failed to generate download link.");
+      window.open(
+        `${INSTAMOJO_LINK}?${params.toString()}`,
+        "_blank",
+        "noopener,noreferrer"
+      );
     } finally {
-      setDownloadingId(null);
+      setProcessing(false);
     }
   };
 
-  const openCreateSetModal = () => {
-    setSetTitle("");
-    setCoverFile(null);
-    setSelectedFiles([]);
-    setUploadProgress("");
-    setUploadModalMode("create");
-  };
+  return (
+    <section className="hero-section" style={styles.hero}>
+      <div style={styles.badge}>18+ EXCLUSIVE EDITORIAL ARCHIVE</div>
+      <h1 style={styles.heroTitle}>Singh Editorial Studio</h1>
+      <p style={styles.heroSubtitle}>
+        Curated 4:5 vertical fashion series, private studio sets, and high-resolution
+        member editions.
+      </p>
 
-  const openAppendFilesModal = () => {
-    setCoverFile(null);
-    setSelectedFiles([]);
-    setUploadProgress("");
-    setUploadModalMode("append");
-  };
+      {isSubscribed ? (
+        <div style={styles.activeMemberPill}>
+          Active Member — Full Vault Access Unlocked
+        </div>
+      ) : (
+        <div style={styles.pricingCard}>
+          <div style={styles.priceRow}>
+            <span style={styles.priceAmount}>₹17</span>
+            <span style={styles.pricePeriod}>/ All-Access Pass</span>
+          </div>
+          <p style={styles.priceDesc}>
+            Unlock full-resolution downloads across all published Singh Editorial Studio
+            series.
+          </p>
 
-  const closeUploadModal = () => {
-    if (uploading) return;
-    setUploadModalMode(null);
-    setSetTitle("");
-    setCoverFile(null);
-    setSelectedFiles([]);
-    setUploadProgress("");
-  };
+          {/* 18+ Content Acknowledgment Checkbox */}
+          <div style={styles.consentBox}>
+            <label htmlFor="age-18-checkbox" style={styles.consentLabel}>
+              <input
+                id="age-18-checkbox"
+                type="checkbox"
+                checked={isAgeConfirmed}
+                onChange={handleCheckboxChange}
+                style={styles.checkbox}
+              />
+              <span>
+                I confirm that I am <strong>18 years of age or older</strong>, wish to
+                view 18+ editorial content, and agree to the{" "}
+                <a href="#compliance-footer" style={styles.inlineLink}>
+                  Terms &amp; Privacy Policy
+                </a>
+                .
+              </span>
+            </label>
+            {consentError && <p style={styles.errorText}>{consentError}</p>}
+          </div>
 
-  const handlePublishOrAppendSet = async (e) => {
+          <button
+            type="button"
+            onClick={handleSubscribe}
+            disabled={!isAgeConfirmed || processing}
+            style={{
+              ...styles.primaryBtn,
+              width: "100%",
+              opacity: isAgeConfirmed && !processing ? 1 : 0.45,
+              cursor: isAgeConfirmed && !processing ? "pointer" : "not-allowed",
+            }}
+          >
+            {!session?.user
+              ? "Sign In & Subscribe (₹17)"
+              : processing
+              ? "Redirecting..."
+              : "Subscribe Now — ₹17"}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Admin Modal: Create New Published Set
+// ---------------------------------------------------------------------------
+function CreateSetModal({ session, onClose, onCreated }) {
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [coverFile, setCoverFile] = useState(null);
+  const [mediaFiles, setMediaFiles] = useState([]);
+  const [uploading, setUploading] = useState(false);
+
+  const handleCreate = async (e) => {
     e.preventDefault();
-    if (!session?.access_token || selectedFiles.length === 0) return;
-    if (uploadModalMode === "create" && (!setTitle.trim() || !coverFile)) return;
+    if (!mediaFiles.length) {
+      alert("Select at least one image or video for the set.");
+      return;
+    }
 
     setUploading(true);
-    setUploadProgress("Preparing R2 upload links...");
-
     try {
-      const filesDescriptor = selectedFiles.map((f) => ({
-        filename: f.name,
-        content_type: f.type || "application/octet-stream",
-      }));
-
-      const prepBody = {
-        cover:
-          uploadModalMode === "create" && coverFile
-            ? {
-                filename: coverFile.name,
-                content_type: coverFile.type || "image/jpeg",
-              }
-            : null,
-        files: filesDescriptor,
-      };
-
-      const prepRes = await fetch(`${API_URL}/api/admin/prepare-set-upload`, {
+      const filesArray = Array.from(mediaFiles);
+      const prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
+          "Content-Type": "application/json",
         },
-        body: JSON.stringify(prepBody),
+        body: JSON.stringify({
+          cover: coverFile
+            ? { filename: coverFile.name, content_type: coverFile.type || "image/jpeg" }
+            : null,
+          items: filesArray.map((f) => ({
+            filename: f.name,
+            content_type: f.type || "image/jpeg",
+          })),
+        }),
       });
+      if (!prepRes.ok) throw new Error("Failed to prepare upload URLs");
+      const prepData = await prepRes.json();
 
-      if (!prepRes.ok) {
-        const errData = await prepRes.json().catch(() => ({}));
-        throw new Error(errData.detail || "Failed to prepare set upload");
-      }
-
-      const { cover: preparedCover, files: preparedFiles } = await prepRes.json();
-
-      // 1. Upload front cover banner if creating a new set
-      if (uploadModalMode === "create" && coverFile && preparedCover) {
-        setUploadProgress("Uploading front cover banner...");
-        const coverPut = await fetch(preparedCover.cover_put_url, {
+      if (coverFile && prepData.cover) {
+        await fetch(prepData.cover.put_url, {
           method: "PUT",
           headers: { "Content-Type": coverFile.type || "image/jpeg" },
           body: coverFile,
         });
-        if (!coverPut.ok) {
-          throw new Error("Cover upload to R2 failed. Verify R2 bucket CORS policy.");
-        }
       }
 
-      // 2. Upload all selected photos & videos inside the set
       const uploadedItems = [];
-      for (let i = 0; i < selectedFiles.length; i++) {
-        const fileObj = selectedFiles[i];
-        const prep = preparedFiles[i];
-        const contentType = fileObj.type || "application/octet-stream";
-        const mediaType = contentType.startsWith("video/") ? "video" : "image";
-        const fileSizeMb = Number((fileObj.size / (1024 * 1024)).toFixed(2));
+      for (let i = 0; i < filesArray.length; i++) {
+        const file = filesArray[i];
+        const target = prepData.items[i];
+        const contentType = file.type || "image/jpeg";
 
-        setUploadProgress(`Uploading file ${i + 1} of ${selectedFiles.length} (${fileObj.name})...`);
-
-        const [prevPut, vaultPut] = await Promise.all([
-          fetch(prep.preview_put_url, {
-            method: "PUT",
-            headers: { "Content-Type": contentType },
-            body: fileObj,
-          }),
-          fetch(prep.vault_put_url, {
-            method: "PUT",
-            headers: { "Content-Type": contentType },
-            body: fileObj,
-          }),
-        ]);
-
-        if (!prevPut.ok || !vaultPut.ok) {
-          throw new Error(`R2 upload failed on "${fileObj.name}".`);
-        }
+        await fetch(target.preview_put_url, {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: file,
+        });
+        await fetch(target.vault_put_url, {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: file,
+        });
 
         uploadedItems.push({
-          title: stripExtension(fileObj.name) || `Item ${i + 1}`,
-          media_type: mediaType,
-          preview_url: prep.public_preview_url,
-          vault_object_key: prep.vault_object_key,
-          file_size_mb: fileSizeMb,
+          title: file.name.replace(/\.[^/.]+$/, ""),
+          media_type: contentType.startsWith("video/") ? "video" : "image",
+          preview_key: target.preview_key,
+          vault_key: target.vault_key,
         });
       }
 
-      // 3. Save the set folder & child items in Supabase
-      setUploadProgress("Saving collection folder...");
-      if (uploadModalMode === "create") {
-        const createRes = await fetch(`${API_URL}/api/admin/create-set`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({
-            title: setTitle.trim(),
-            cover_url: preparedCover.public_cover_url,
-            items: uploadedItems,
-          }),
-        });
-        if (!createRes.ok) {
-          const errData = await createRes.json().catch(() => ({}));
-          throw new Error(errData.detail || "Failed to save set folder");
-        }
-      } else if (uploadModalMode === "append" && selectedSetId) {
-        const appendRes = await fetch(`${API_URL}/api/admin/sets/${selectedSetId}/items`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          body: JSON.stringify({ items: uploadedItems }),
-        });
-        if (!appendRes.ok) {
-          const errData = await appendRes.json().catch(() => ({}));
-          throw new Error(errData.detail || "Failed to add files to set");
-        }
-      }
-
-      setUploadModalMode(null);
-      setSetTitle("");
-      setCoverFile(null);
-      setSelectedFiles([]);
-      setUploadProgress("");
-      await fetchProfileAndSets(session.access_token);
+      const createRes = await fetch(`${API_BASE}/admin/create-set`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title,
+          description,
+          cover_key: prepData.cover?.cover_key || null,
+          items: uploadedItems,
+        }),
+      });
+      if (!createRes.ok) throw new Error("Failed to publish set");
+      const created = await createRes.json();
+      onCreated(created.set);
+      onClose();
     } catch (err) {
-      alert(err.message || "Error publishing editorial set.");
+      alert(err.message);
     } finally {
       setUploading(false);
     }
   };
 
-  const isAdmin =
-    profile?.role?.toLowerCase() === "admin" ||
-    profile?.is_admin === true;
+  return (
+    <div style={styles.modalBackdrop}>
+      <div style={styles.modalCard}>
+        <h2 style={{ marginTop: 0 }}>Publish New Editorial Set</h2>
+        <form onSubmit={handleCreate}>
+          <div style={styles.fieldGroup}>
+            <label>Series Title</label>
+            <input
+              type="text"
+              required
+              placeholder="e.g., Series 01 — Midnight Velvet"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              style={styles.input}
+            />
+          </div>
 
-  const isUnlocked =
-    isAdmin ||
-    profile?.subscription_status === "active" ||
-    profile?.status === "active" ||
-    profile?.is_subscribed === true;
+          <div style={styles.fieldGroup}>
+            <label>Description</label>
+            <textarea
+              rows={2}
+              placeholder="Optional editorial notes..."
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              style={styles.input}
+            />
+          </div>
 
-  const activeSet = setsList.find((s) => s.id === selectedSetId) || null;
+          <div style={styles.fieldGroup}>
+            <label>Cover Banner (Optional — defaults to first image)</label>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => setCoverFile(e.target.files?.[0] || null)}
+              style={styles.input}
+            />
+          </div>
 
-  if (authLoading) {
-    return (
-      <div className="min-h-screen bg-zinc-950 text-white flex items-center justify-center">
-        <p className="text-sm text-zinc-400">Loading Shruti Editorial Studio...</p>
+          <div style={styles.fieldGroup}>
+            <label>Set Images / Videos (Multiple)</label>
+            <input
+              type="file"
+              multiple
+              required
+              accept="image/*,video/*"
+              onChange={(e) => setMediaFiles(e.target.files || [])}
+              style={styles.input}
+            />
+          </div>
+
+          <div style={styles.modalActions}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={uploading}
+              style={styles.secondaryBtn}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={uploading} style={styles.primaryBtn}>
+              {uploading ? "Uploading Set..." : "Publish Set"}
+            </button>
+          </div>
+        </form>
       </div>
-    );
-  }
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Admin Modal: Edit Published Set (Rename, Remove Images, Add Images)
+// ---------------------------------------------------------------------------
+function EditSetModal({ set, session, onClose, onSetUpdated }) {
+  const [title, setTitle] = useState(set.title || "");
+  const [description, setDescription] = useState(set.description || "");
+  const [items, setItems] = useState([]);
+  const [newFiles, setNewFiles] = useState([]);
+  const [loadingItems, setLoadingItems] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const fetchItems = async () => {
+    setLoadingItems(true);
+    const { data } = await supabase
+      .from("media_items")
+      .select("*")
+      .eq("set_id", set.id)
+      .order("created_at", { ascending: true });
+    setItems(data || []);
+    setLoadingItems(false);
+  };
+
+  useEffect(() => {
+    fetchItems();
+  }, [set.id]);
+
+  // Remove a single image inside this published set
+  const handleRemoveItem = async (itemId) => {
+    if (!window.confirm("Remove this file permanently from the published set?")) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/admin/items/${itemId}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+      });
+      if (!res.ok) throw new Error("Failed to remove image from set");
+      setItems((prev) => prev.filter((item) => item.id !== itemId));
+      onSetUpdated();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Save title/description updates & upload newly added images into this set
+  const handleSave = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      if (title !== set.title || description !== (set.description || "")) {
+        const patchRes = await fetch(`${API_BASE}/admin/sets/${set.id}`, {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ title, description }),
+        });
+        if (!patchRes.ok) throw new Error("Failed to update set metadata");
+      }
+
+      const filesArray = Array.from(newFiles);
+      if (filesArray.length > 0) {
+        const prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            cover: null,
+            items: filesArray.map((f) => ({
+              filename: f.name,
+              content_type: f.type || "image/jpeg",
+            })),
+          }),
+        });
+        if (!prepRes.ok) throw new Error("Failed to prepare upload URLs");
+        const prepData = await prepRes.json();
+
+        const appendedItems = [];
+        for (let i = 0; i < filesArray.length; i++) {
+          const file = filesArray[i];
+          const target = prepData.items[i];
+          const contentType = file.type || "image/jpeg";
+
+          await fetch(target.preview_put_url, {
+            method: "PUT",
+            headers: { "Content-Type": contentType },
+            body: file,
+          });
+          await fetch(target.vault_put_url, {
+            method: "PUT",
+            headers: { "Content-Type": contentType },
+            body: file,
+          });
+
+          appendedItems.push({
+            title: file.name.replace(/\.[^/.]+$/, ""),
+            media_type: contentType.startsWith("video/") ? "video" : "image",
+            preview_key: target.preview_key,
+            vault_key: target.vault_key,
+          });
+        }
+
+        const appendRes = await fetch(`${API_BASE}/admin/sets/${set.id}/items`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ items: appendedItems }),
+        });
+        if (!appendRes.ok) throw new Error("Failed to append new images to set");
+      }
+
+      onSetUpdated();
+      onClose();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
-      {/* Top Navbar */}
-      <header className="w-full border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setSelectedSetId(null)}
-            className="text-lg font-bold tracking-tight text-white hover:text-zinc-200 transition"
-          >
-            Shruti Editorial Studio
-          </button>
-
-          {session && (
-            <div className="flex items-center gap-3 sm:gap-4">
-              {isAdmin && (
-                <button
-                  onClick={openCreateSetModal}
-                  className="px-3.5 py-1.5 text-xs sm:text-sm font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition"
-                >
-                  + Publish Set
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSelectedSetId(null)}
-                className="text-xs sm:text-sm text-zinc-300 hover:text-white font-medium transition"
-              >
-                Collections
-              </button>
-              <button
-                onClick={handleLogout}
-                className="px-3 py-1.5 text-xs sm:text-sm text-zinc-300 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition"
-              >
-                Logout
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="flex-1 w-full">
-        {!session ? (
-          <div className="px-4 pb-8">
-            <PublicHeroPricing />
-
-            {/* Auth Card */}
-            <div className="max-w-md mx-auto bg-zinc-900/90 border border-zinc-800 rounded-2xl p-6 sm:p-8 shadow-2xl">
-              <h2 className="text-xl font-bold text-white mb-5">
-                {isSignUp ? "Create Member Account" : "Member Sign In"}
-              </h2>
-
-              {authError && (
-                <div className="mb-4 px-3.5 py-2.5 text-xs sm:text-sm text-red-300 bg-red-950/60 border border-red-800/70 rounded-lg">
-                  {authError}
-                </div>
-              )}
-
-              {authMessage && (
-                <div className="mb-4 px-3.5 py-2.5 text-xs sm:text-sm text-emerald-300 bg-emerald-950/60 border border-emerald-800/70 rounded-lg">
-                  {authMessage}
-                </div>
-              )}
-
-              <form onSubmit={handleAuthSubmit} className="space-y-4">
-                <div>
-                  <input
-                    type="email"
-                    required
-                    placeholder="Email address"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    placeholder="Password (min 6 chars)"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-white placeholder-zinc-500 focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={submittingAuth}
-                  className="w-full py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg transition"
-                >
-                  {submittingAuth
-                    ? "Please wait..."
-                    : isSignUp
-                    ? "Create Account"
-                    : "Log In"}
-                </button>
-              </form>
-
-              <div className="mt-5 text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsSignUp(!isSignUp);
-                    setAuthError("");
-                    setAuthMessage("");
-                  }}
-                  className="text-xs text-zinc-400 hover:text-zinc-200 transition"
-                >
-                  {isSignUp
-                    ? "Already have an account? Log In"
-                    : "Need a member account? Sign Up"}
-                </button>
-              </div>
-            </div>
+    <div style={styles.modalBackdrop}>
+      <div style={{ ...styles.modalCard, width: "min(720px, 94vw)" }}>
+        <h2 style={{ marginTop: 0 }}>Edit Published Set: {set.title}</h2>
+        <form onSubmit={handleSave}>
+          <div style={styles.fieldGroup}>
+            <label>Set Title</label>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              style={styles.input}
+            />
           </div>
-        ) : activeSet ? (
-          /* INSIDE A SET FOLDER VIEW */
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/80 border border-zinc-800 rounded-2xl p-5 mb-8">
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSetId(null)}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-400 hover:text-indigo-300 mb-2 transition"
-                >
-                  ← Back to All Sets
-                </button>
-                <h1 className="text-xl sm:text-2xl font-bold text-white">{activeSet.title}</h1>
-                <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-                  {formatSetBadge(activeSet)} · Hover over lookbook reels to preview.
-                </p>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                {isAdmin && !activeSet.is_legacy && (
-                  <button
-                    onClick={openAppendFilesModal}
-                    className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-xl transition"
-                  >
-                    + Add Files to Set
-                  </button>
-                )}
-
-                {isUnlocked ? (
-                  <span className="inline-flex items-center px-4 py-2 text-xs sm:text-sm font-semibold text-emerald-300 bg-emerald-950/80 border border-emerald-800/70 rounded-xl">
-                    Active Member
-                  </span>
-                ) : (
-                  <button
-                    onClick={handleSubscribe}
-                    className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-zinc-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition shadow-lg"
-                  >
-                    Unlock All Downloads (₹17)
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Grid of Photos & Videos Inside This Set */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {activeSet.items.map((item) => {
-                const mediaType = (item.media_type || item.type || "image").toLowerCase();
-                const isVideo = mediaType.includes("video");
-                const sizeLabel = formatFileSize(item);
-
-                return (
-                  <div
-                    key={item.id}
-                    className="group bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col shadow-lg"
-                  >
-                    <div className="relative aspect-[4/5] bg-zinc-950 overflow-hidden">
-                      {isVideo ? (
-                        <video
-                          src={item.preview_url}
-                          muted
-                          loop
-                          playsInline
-                          preload="metadata"
-                          onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.pause();
-                            e.currentTarget.currentTime = 0;
-                          }}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <img
-                          src={item.preview_url}
-                          alt={item.title || "Editorial item"}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-[1.02] transition duration-300"
-                        />
-                      )}
-
-                      {sizeLabel && (
-                        <span className="absolute top-3 right-3 px-2.5 py-1 text-[11px] font-medium bg-black/75 text-zinc-200 backdrop-blur rounded-md border border-white/10">
-                          {sizeLabel}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="p-4 flex items-center justify-between gap-3 bg-zinc-900">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-white truncate">
-                          {item.title || "Editorial Item"}
-                        </h3>
-                        <p className="text-xs text-zinc-400 capitalize mt-0.5">
-                          {isVideo ? "Lookbook Reel" : "Editorial Photo"}
-                        </p>
-                      </div>
-
-                      {isUnlocked ? (
-                        <button
-                          onClick={() => handleDownload(item)}
-                          disabled={downloadingId === item.id}
-                          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg transition"
-                        >
-                          <svg
-                            className="w-3.5 h-3.5"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            viewBox="0 0 24 24"
-                          >
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"
-                            />
-                          </svg>
-                          {downloadingId === item.id ? "Preparing..." : "Download"}
-                        </button>
-                      ) : (
-                        <button
-                          onClick={handleSubscribe}
-                          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg transition"
-                        >
-                          Get Pass
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+          <div style={styles.fieldGroup}>
+            <label>Description</label>
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              style={styles.input}
+            />
           </div>
-        ) : (
-          /* ALL SETS / FOLDERS OVERVIEW */
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/80 border border-zinc-800 rounded-2xl p-5 mb-8">
-              <div>
-                <h1 className="text-lg sm:text-xl font-bold text-white">
-                  Editorial Photography Collections
-                </h1>
-                <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-                  Open any editorial set folder to browse full-resolution photos and lookbook videos.
-                </p>
-              </div>
 
-              {isUnlocked ? (
-                <span className="inline-flex items-center self-start sm:self-auto px-4 py-2 text-xs sm:text-sm font-semibold text-emerald-300 bg-emerald-950/80 border border-emerald-800/70 rounded-xl">
-                  Active Member
-                </span>
-              ) : (
-                <button
-                  onClick={handleSubscribe}
-                  className="self-start sm:self-auto px-5 py-2.5 text-xs sm:text-sm font-semibold text-zinc-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition shadow-lg"
-                >
-                  Unlock All Downloads (₹17)
-                </button>
-              )}
-            </div>
-
-            {loadingData ? (
-              <div className="text-center py-16 text-sm text-zinc-400">
-                Loading editorial sets...
-              </div>
-            ) : setsList.length === 0 ? (
-              <div className="text-center py-16 text-sm text-zinc-500 border border-dashed border-zinc-800 rounded-2xl">
-                New editorial collections coming soon.
-              </div>
+          {/* Existing files in set with one-click remove button */}
+          <div style={styles.fieldGroup}>
+            <label>Published Images in Set ({items.length})</label>
+            {loadingItems ? (
+              <p style={{ color: "#a1a1aa" }}>Loading set items...</p>
+            ) : items.length === 0 ? (
+              <p style={{ color: "#a1a1aa" }}>No images left in this set.</p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {setsList.map((setItem) => (
-                  <div
-                    key={setItem.id}
-                    onClick={() => setSelectedSetId(setItem.id)}
-                    className="group cursor-pointer bg-zinc-900 border border-zinc-800 hover:border-indigo-500/70 rounded-2xl overflow-hidden flex flex-col shadow-lg transition"
-                  >
-                    <div className="relative aspect-[4/5] bg-zinc-950 overflow-hidden">
-                      <img
-                        src={setItem.cover_url}
-                        alt={setItem.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
-                      />
-                      <span className="absolute top-3 right-3 px-2.5 py-1 text-[11px] font-semibold bg-black/80 text-white backdrop-blur rounded-md border border-white/10">
-                        {formatSetBadge(setItem)}
-                      </span>
-                    </div>
-
-                    <div className="p-4 flex items-center justify-between gap-3 bg-zinc-900">
-                      <div className="min-w-0">
-                        <h3 className="text-base font-bold text-white truncate">
-                          {setItem.title}
-                        </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          Editorial Set Folder
-                        </p>
-                      </div>
-
-                      <span className="shrink-0 inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 group-hover:bg-indigo-500 rounded-lg transition">
-                        Open Set →
-                      </span>
-                    </div>
+              <div style={styles.editThumbGrid}>
+                {items.map((item) => (
+                  <div key={item.id} style={styles.editThumbCard}>
+                    <img
+                      src={item.preview_url}
+                      alt={item.title || ""}
+                      style={styles.editThumbImg}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveItem(item.id)}
+                      disabled={busy}
+                      title="Remove image from set"
+                      style={styles.removeThumbBtn}
+                    >
+                      ×
+                    </button>
                   </div>
                 ))}
               </div>
             )}
           </div>
-        )}
-      </main>
 
-      {/* Admin Publish Set / Append Files Modal */}
-      {uploadModalMode && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-white">
-                {uploadModalMode === "create"
-                  ? "Publish New Editorial Set"
-                  : `Add Files to "${activeSet?.title || "Set"}"`}
-              </h2>
-              <button
-                onClick={closeUploadModal}
-                disabled={uploading}
-                className="text-zinc-400 hover:text-white text-sm"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handlePublishOrAppendSet} className="space-y-4">
-              {uploadModalMode === "create" && (
-                <>
-                  <div>
-                    <label className="block text-xs text-zinc-400 mb-1">
-                      Set / Folder Title
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Series 1 — Studio Collection"
-                      value={setTitle}
-                      onChange={(e) => setSetTitle(e.target.value)}
-                      className="w-full px-3.5 py-2 text-sm bg-zinc-950 border border-zinc-800 rounded-lg text-white focus:outline-none focus:border-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs text-zinc-400 mb-1">
-                      1. Front Cover / Banner Picture
-                    </label>
-                    <input
-                      type="file"
-                      required
-                      accept="image/*,.avif,.heic,.heif,.jfif,.webp"
-                      onChange={(e) => setCoverFile(e.target.files?.[0] || null)}
-                      className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
-                    />
-                  </div>
-                </>
-              )}
-
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
-                  {uploadModalMode === "create"
-                    ? "2. Photos & Videos Inside This Set (Select Multiple)"
-                    : "Select Photos & Videos to Add (Multiple Allowed)"}
-                </label>
-                <input
-                  type="file"
-                  required
-                  multiple
-                  accept="image/*,video/*,.avif,.heic,.heif,.jfif,.webp"
-                  onChange={(e) => setSelectedFiles(Array.from(e.target.files || []))}
-                  className="w-full text-xs text-zinc-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700"
-                />
-                {selectedFiles.length > 0 && (
-                  <p className="text-[11px] text-emerald-400 mt-1.5">
-                    {selectedFiles.length} {selectedFiles.length === 1 ? "file" : "files"} selected
-                  </p>
-                )}
-              </div>
-
-              {uploadProgress && (
-                <div className="px-3 py-2 text-xs text-indigo-300 bg-indigo-950/60 border border-indigo-800/60 rounded-lg">
-                  {uploadProgress}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={closeUploadModal}
-                  disabled={uploading}
-                  className="px-4 py-2 text-xs font-medium text-zinc-300 bg-zinc-800 hover:bg-zinc-700 rounded-lg"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={uploading}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg"
-                >
-                  {uploading
-                    ? "Uploading..."
-                    : uploadModalMode === "create"
-                    ? "Publish Set"
-                    : "Add to Set"}
-                </button>
-              </div>
-            </form>
+          {/* Add new images inside this published set */}
+          <div style={styles.fieldGroup}>
+            <label>Add More Images / Videos to This Set</label>
+            <input
+              type="file"
+              multiple
+              accept="image/*,video/*"
+              onChange={(e) => setNewFiles(e.target.files || [])}
+              style={styles.input}
+            />
+            {newFiles.length > 0 && (
+              <small style={{ color: "#34d399" }}>
+                {newFiles.length} new file(s) ready to add on Save
+              </small>
+            )}
           </div>
-        </div>
-      )}
 
-      {/* Compliance Policy Footer */}
-      <ComplianceFooter />
+          <div style={styles.modalActions}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+              style={styles.secondaryBtn}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} style={styles.primaryBtn}>
+              {busy ? "Saving Changes..." : "Save Changes"}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// 4. Inside-Set Viewer Modal (Browse Set & Download Full-Res Vault Files)
+// ---------------------------------------------------------------------------
+function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [downloadingId, setDownloadingId] = useState(null);
+
+  useEffect(() => {
+    const loadSetItems = async () => {
+      setLoading(true);
+      const { data } = await supabase
+        .from("media_items")
+        .select("*")
+        .eq("set_id", set.id)
+        .order("created_at", { ascending: true });
+      setItems(data || []);
+      setLoading(false);
+    };
+    loadSetItems();
+  }, [set.id]);
+
+  const handleDownload = async (item) => {
+    if (!session?.access_token) {
+      alert("Please sign in and activate your pass to download full-resolution files.");
+      return;
+    }
+    setDownloadingId(item.id);
+    try {
+      const res = await fetch(`${API_BASE}/api/media/${item.id}/download`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "Active membership required");
+      }
+      const { download_url } = await res.json();
+      window.open(download_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  return (
+    <div style={styles.modalBackdrop}>
+      <div style={{ ...styles.modalCard, width: "min(960px, 95vw)" }}>
+        <div style={styles.viewerHeader}>
+          <div>
+            <h2 style={{ margin: 0 }}>{set.title}</h2>
+            {set.description && (
+              <p style={{ color: "#a1a1aa", margin: "6px 0 0" }}>{set.description}</p>
+            )}
+          </div>
+          <button type="button" onClick={onClose} style={styles.secondaryBtn}>
+            Close
+          </button>
+        </div>
+
+        {loading ? (
+          <p style={{ color: "#a1a1aa" }}>Loading collection...</p>
+        ) : (
+          <div style={styles.itemsGrid}>
+            {items.map((item) => (
+              <div key={item.id} style={styles.itemCard}>
+                <img
+                  src={item.preview_url}
+                  alt={item.title || set.title}
+                  style={styles.itemImg}
+                />
+                <div style={styles.itemFooter}>
+                  <span style={{ fontSize: "0.85rem", color: "#e4e4e7" }}>
+                    {item.title || "Editorial Frame"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDownload(item)}
+                    disabled={downloadingId === item.id}
+                    style={styles.primaryBtn}
+                  >
+                    {downloadingId === item.id
+                      ? "Preparing..."
+                      : isSubscribed || isAdmin
+                      ? "Download HD"
+                      : "Unlock HD (₹17)"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 5. Auth Modal & Compliance Footer
+// ---------------------------------------------------------------------------
+function AuthModal({ onClose }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const handleAuth = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      const { error } = isSignUp
+        ? await supabase.auth.signUp({ email, password })
+        : await supabase.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      onClose();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={styles.modalBackdrop}>
+      <div style={{ ...styles.modalCard, width: "min(400px, 92vw)" }}>
+        <h2 style={{ marginTop: 0 }}>
+          {isSignUp ? "Create Account" : "Sign In"} — Singh Editorial Studio
+        </h2>
+        <form onSubmit={handleAuth}>
+          <div style={styles.fieldGroup}>
+            <label>Email</label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              style={styles.input}
+            />
+          </div>
+          <div style={styles.fieldGroup}>
+            <label>Password</label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              style={styles.input}
+            />
+          </div>
+          <div style={styles.modalActions}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={loading}
+              style={styles.secondaryBtn}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={loading} style={styles.primaryBtn}>
+              {loading ? "Please wait..." : isSignUp ? "Sign Up" : "Sign In"}
+            </button>
+          </div>
+        </form>
+        <p style={{ marginTop: "14px", fontSize: "0.85rem", color: "#a1a1aa" }}>
+          {isSignUp ? "Already have an account?" : "New to Singh Editorial Studio?"}{" "}
+          <button
+            type="button"
+            onClick={() => setIsSignUp(!isSignUp)}
+            style={styles.linkBtn}
+          >
+            {isSignUp ? "Sign In" : "Create Account"}
+          </button>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ComplianceFooter() {
+  return (
+    <footer id="compliance-footer" style={styles.footer}>
+      <p style={{ margin: "0 0 6px", fontWeight: 600 }}>
+        Singh Editorial Studio — Adults Only (18+) Digital Editorial Platform
+      </p>
+      <p style={{ margin: "0 0 8px", color: "#a1a1aa", fontSize: "0.82rem" }}>
+        All featured subjects and members are strictly 18 years of age or older. Digital
+        membership passes are non-refundable once vault access is activated.
+      </p>
+      <p style={{ margin: 0, color: "#71717a", fontSize: "0.8rem" }}>
+        © {new Date().getFullYear()} Singh Editorial Studio. All rights reserved.
+      </p>
+    </footer>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 6. Main Application Component
+// ---------------------------------------------------------------------------
+export default function App() {
+  const [session, setSession] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [isSubscribed, setIsSubscribed] = useState(false);
+  const [sets, setSets] = useState([]);
+  const [loadingSets, setLoadingSets] = useState(true);
+
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingSet, setEditingSet] = useState(null);
+  const [viewingSet, setViewingSet] = useState(null);
+  const [deletingSetId, setDeletingSetId] = useState(null);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const loadUserAccess = async () => {
+      if (!session?.user) {
+        setIsAdmin(false);
+        setIsSubscribed(false);
+        return;
+      }
+
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", session.user.id)
+        .single();
+      setIsAdmin(profile?.role === "admin");
+
+      const { data: subs } = await supabase
+        .from("subscriptions")
+        .select("status")
+        .eq("user_id", session.user.id)
+        .eq("status", "active")
+        .limit(1);
+      setIsSubscribed(Boolean(subs && subs.length > 0));
+    };
+
+    loadUserAccess();
+  }, [session]);
+
+  const fetchSets = async () => {
+    setLoadingSets(true);
+    const { data } = await supabase
+      .from("media_sets")
+      .select("*")
+      .order("created_at", { ascending: false });
+    setSets(data || []);
+    setLoadingSets(false);
+  };
+
+  useEffect(() => {
+    fetchSets();
+  }, []);
+
+  const handleDeletePublishedSet = async (e, set) => {
+    e.stopPropagation();
+    const confirmed = window.confirm(
+      `Delete published set "${set.title}" and all images inside it permanently?`
+    );
+    if (!confirmed) return;
+
+    setDeletingSetId(set.id);
+    try {
+      const res = await fetch(`${API_BASE}/admin/sets/${set.id}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+      });
+      if (!res.ok) throw new Error("Failed to delete published set");
+      setSets((prev) => prev.filter((item) => item.id !== set.id));
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setDeletingSetId(null);
+    }
+  };
+
+  return (
+    <div style={styles.page}>
+      <header style={styles.navbar}>
+        <div style={styles.brand}>Singh Editorial Studio</div>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              style={styles.primaryBtn}
+            >
+              + Publish New Set
+            </button>
+          )}
+          {session?.user ? (
+            <button
+              type="button"
+              onClick={() => supabase.auth.signOut()}
+              style={styles.secondaryBtn}
+            >
+              Sign Out ({session.user.email})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowAuthModal(true)}
+              style={styles.secondaryBtn}
+            >
+              Sign In
+            </button>
+          )}
+        </div>
+      </header>
+
+      <PublicHeroPricing
+        session={session}
+        isSubscribed={isSubscribed}
+        onOpenAuth={() => setShowAuthModal(true)}
+      />
+
+      <main style={styles.main}>
+        <h2 style={styles.sectionHeading}>Published Series</h2>
+
+        {loadingSets ? (
+          <p style={{ color: "#a1a1aa" }}>Loading published sets...</p>
+        ) : sets.length === 0 ? (
+          <p style={{ color: "#a1a1aa" }}>No published sets available yet.</p>
+        ) : (
+          <div style={styles.setsGrid}>
+            {sets.map((set) => (
+              <div
+                key={set.id}
+                onClick={() => setViewingSet(set)}
+                style={styles.setCard}
+              >
+                <div style={styles.coverWrapper}>
+                  {set.cover_url ? (
+                    <img
+                      src={set.cover_url}
+                      alt={set.title}
+                      style={styles.coverImg}
+                    />
+                  ) : (
+                    <div style={styles.coverPlaceholder}>No Cover Image</div>
+                  )}
+                </div>
+
+                <div style={styles.setBody}>
+                  <h3 style={styles.setTitle}>{set.title}</h3>
+                  {set.description && (
+                    <p style={styles.setDesc}>{set.description}</p>
+                  )}
+
+                  {isAdmin && (
+                    <div
+                      style={styles.adminBar}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setEditingSet(set)}
+                        style={styles.editBtn}
+                      >
+                        Edit Set
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeletePublishedSet(e, set)}
+                        disabled={deletingSetId === set.id}
+                        style={styles.deleteBtn}
+                      >
+                        {deletingSetId === set.id ? "Deleting..." : "Delete Set"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+
+      <ComplianceFooter />
+
+      {showAuthModal && <AuthModal onClose={() => setShowAuthModal(false)} />}
+
+      {showCreateModal && isAdmin && (
+        <CreateSetModal
+          session={session}
+          onClose={() => setShowCreateModal(false)}
+          onCreated={() => fetchSets()}
+        />
+      )}
+
+      {editingSet && isAdmin && (
+        <EditSetModal
+          set={editingSet}
+          session={session}
+          onClose={() => setEditingSet(null)}
+          onSetUpdated={() => fetchSets()}
+        />
+      )}
+
+      {viewingSet && (
+        <SetViewerModal
+          set={viewingSet}
+          session={session}
+          isSubscribed={isSubscribed}
+          isAdmin={isAdmin}
+          onClose={() => setViewingSet(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 7. Inline Styles
+// ---------------------------------------------------------------------------
+const styles = {
+  page: {
+    minHeight: "100vh",
+    backgroundColor: "#09090b",
+    color: "#fafafa",
+    fontFamily: "system-ui, -apple-system, sans-serif",
+  },
+  navbar: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    padding: "16px 28px",
+    borderBottom: "1px solid #27272a",
+    backgroundColor: "#111113",
+  },
+  brand: {
+    fontSize: "1.2rem",
+    fontWeight: 700,
+    letterSpacing: "0.03em",
+  },
+  hero: {
+    textAlign: "center",
+    padding: "48px 20px 36px",
+    maxWidth: "680px",
+    margin: "0 auto",
+  },
+  badge: {
+    display: "inline-block",
+    padding: "4px 12px",
+    borderRadius: "999px",
+    backgroundColor: "#27272a",
+    color: "#f43f5e",
+    fontSize: "0.75rem",
+    fontWeight: 700,
+    letterSpacing: "0.08em",
+    marginBottom: "12px",
+  },
+  heroTitle: {
+    fontSize: "2.3rem",
+    margin: "0 0 10px",
+  },
+  heroSubtitle: {
+    color: "#a1a1aa",
+    margin: "0 0 28px",
+    lineHeight: 1.5,
+  },
+  activeMemberPill: {
+    display: "inline-block",
+    padding: "10px 20px",
+    borderRadius: "999px",
+    backgroundColor: "rgba(16, 185, 129, 0.15)",
+    color: "#34d399",
+    border: "1px solid rgba(16, 185, 129, 0.35)",
+    fontWeight: 600,
+  },
+  pricingCard: {
+    backgroundColor: "#18181b",
+    border: "1px solid #27272a",
+    borderRadius: "14px",
+    padding: "24px",
+    textAlign: "left",
+  },
+  priceRow: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: "8px",
+    marginBottom: "8px",
+  },
+  priceAmount: {
+    fontSize: "2rem",
+    fontWeight: 800,
+  },
+  pricePeriod: {
+    color: "#a1a1aa",
+    fontSize: "0.95rem",
+  },
+  priceDesc: {
+    color: "#d4d4d8",
+    fontSize: "0.92rem",
+    margin: "0 0 16px",
+  },
+  consentBox: {
+    backgroundColor: "#111113",
+    border: "1px solid #27272a",
+    borderRadius: "10px",
+    padding: "12px",
+    marginBottom: "16px",
+  },
+  consentLabel: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: "10px",
+    fontSize: "0.86rem",
+    color: "#e4e4e7",
+    cursor: "pointer",
+    lineHeight: 1.45,
+  },
+  checkbox: {
+    marginTop: "3px",
+    width: "16px",
+    height: "16px",
+    cursor: "pointer",
+  },
+  inlineLink: {
+    color: "#f43f5e",
+    textDecoration: "underline",
+  },
+  errorText: {
+    color: "#ef4444",
+    fontSize: "0.8rem",
+    margin: "8px 0 0",
+  },
+  main: {
+    maxWidth: "1180px",
+    margin: "0 auto",
+    padding: "20px 24px 60px",
+  },
+  sectionHeading: {
+    fontSize: "1.4rem",
+    marginBottom: "20px",
+  },
+  setsGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+    gap: "22px",
+  },
+  setCard: {
+    backgroundColor: "#18181b",
+    border: "1px solid #27272a",
+    borderRadius: "12px",
+    overflow: "hidden",
+    cursor: "pointer",
+    display: "flex",
+    flexDirection: "column",
+  },
+  coverWrapper: {
+    width: "100%",
+    aspectRatio: "4 / 5",
+    backgroundColor: "#27272a",
+    overflow: "hidden",
+  },
+  coverImg: {
+    width: "100%",
+    height: "100%",
+    objectFit: "cover",
+    display: "block",
+  },
+  coverPlaceholder: {
+    width: "100%",
+    height: "100%",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    color: "#71717a",
+  },
+  setBody: {
+    padding: "14px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+  },
+  setTitle: {
+    margin: 0,
+    fontSize: "1.05rem",
+  },
+  setDesc: {
+    margin: 0,
+    fontSize: "0.85rem",
+    color: "#a1a1aa",
+  },
+  adminBar: {
+    display: "flex",
+    gap: "8px",
+    marginTop: "8px",
+    paddingTop: "10px",
+    borderTop: "1px solid #27272a",
+  },
+  editBtn: {
+    flex: 1,
+    padding: "7px 10px",
+    borderRadius: "8px",
+    border: "1px solid #3f3f46",
+    backgroundColor: "#27272a",
+    color: "#fafafa",
+    cursor: "pointer",
+    fontSize: "0.82rem",
+    fontWeight: 600,
+  },
+  deleteBtn: {
+    flex: 1,
+    padding: "7px 10px",
+    borderRadius: "8px",
+    border: "none",
+    backgroundColor: "#dc2626",
+    color: "#fff",
+    cursor: "pointer",
+    fontSize: "0.82rem",
+    fontWeight: 600,
+  },
+  primaryBtn: {
+    padding: "10px 16px",
+    borderRadius: "8px",
+    border: "none",
+    backgroundColor: "#e11d48",
+    color: "#fff",
+    fontWeight: 600,
+    cursor: "pointer",
+    fontSize: "0.9rem",
+  },
+  secondaryBtn: {
+    padding: "9px 14px",
+    borderRadius: "8px",
+    border: "1px solid #3f3f46",
+    backgroundColor: "#27272a",
+    color: "#fafafa",
+    fontWeight: 500,
+    cursor: "pointer",
+    fontSize: "0.85rem",
+  },
+  linkBtn: {
+    background: "none",
+    border: "none",
+    color: "#f43f5e",
+    cursor: "pointer",
+    padding: 0,
+    fontWeight: 600,
+  },
+  modalBackdrop: {
+    position: "fixed",
+    inset: 0,
+    backgroundColor: "rgba(0, 0, 0, 0.78)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1000,
+    padding: "16px",
+  },
+  modalCard: {
+    backgroundColor: "#18181b",
+    border: "1px solid #27272a",
+    borderRadius: "14px",
+    padding: "24px",
+    width: "min(520px, 94vw)",
+    maxHeight: "90vh",
+    overflowY: "auto",
+  },
+  fieldGroup: {
+    marginBottom: "14px",
+  },
+  input: {
+    width: "100%",
+    padding: "9px 10px",
+    marginTop: "6px",
+    borderRadius: "8px",
+    border: "1px solid #3f3f46",
+    backgroundColor: "#09090b",
+    color: "#fafafa",
+    boxSizing: "border-box",
+  },
+  modalActions: {
+    display: "flex",
+    justifyContent: "flex-end",
+    gap: "10px",
+    marginTop: "18px",
+  },
+  editThumbGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
+    gap: "10px",
+    marginTop: "8px",
+  },
+  editThumbCard: {
+    position: "relative",
+    borderRadius: "8px",
+    overflow: "hidden",
+    border: "1px solid #27272a",
+  },
+  editThumbImg: {
+    width: "100%",
+    aspectRatio: "4 / 5",
+    objectFit: "cover",
+    display: "block",
+  },
+  removeThumbBtn: {
+    position: "absolute",
+    top: "6px",
+    right: "6px",
+    width: "24px",
+    height: "24px",
+    borderRadius: "50%",
+    border: "none",
+    backgroundColor: "rgba(220, 38, 38, 0.92)",
+    color: "#fff",
+    fontWeight: 700,
+    cursor: "pointer",
+    lineHeight: 1,
+  },
+  viewerHeader: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: "12px",
+    marginBottom: "18px",
+  },
+  itemsGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+    gap: "16px",
+  },
+  itemCard: {
+    backgroundColor: "#111113",
+    border: "1px solid #27272a",
+    borderRadius: "10px",
+    overflow: "hidden",
+  },
+  itemImg: {
+    width: "100%",
+    aspectRatio: "4 / 5",
+    objectFit: "cover",
+    display: "block",
+  },
+  itemFooter: {
+    padding: "10px",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "8px",
+  },
+  footer: {
+    borderTop: "1px solid #27272a",
+    padding: "28px 20px",
+    textAlign: "center",
+    backgroundColor: "#111113",
+  },
+};
