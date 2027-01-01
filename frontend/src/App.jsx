@@ -9,10 +9,10 @@ const supabase = createClient(
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
-// Replace with your live Instamojo Payment Link URL once created (e.g., https://imjo.in/xxxxxx)
 const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
 
 function formatFileSize(item) {
+  if (typeof item.file_size_mb === "number") return `${item.file_size_mb.toFixed(2)} MB`;
   if (item.file_size) return item.file_size;
   if (!item.size_bytes) return null;
   const mb = item.size_bytes / (1024 * 1024);
@@ -181,21 +181,74 @@ export default function App() {
     setUploading(true);
 
     try {
-      const formData = new FormData();
-      formData.append("title", uploadTitle.trim());
-      formData.append("file", uploadFile);
+      const contentType = uploadFile.type || "application/octet-stream";
+      const mediaType = contentType.startsWith("video/") ? "video" : "image";
+      const fileSizeMb = Number((uploadFile.size / (1024 * 1024)).toFixed(2));
 
-      const res = await fetch(`${API_URL}/api/media/upload`, {
+      // 1. Request presigned R2 PUT URLs from FastAPI
+      const prepRes = await fetch(`${API_URL}/api/admin/prepare-upload`, {
         method: "POST",
         headers: {
+          "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: formData,
+        body: JSON.stringify({
+          preview_filename: uploadFile.name,
+          preview_type: contentType,
+          vault_filename: uploadFile.name,
+          vault_type: contentType,
+        }),
       });
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || "Upload failed");
+      if (!prepRes.ok) {
+        const errData = await prepRes.json().catch(() => ({}));
+        throw new Error(errData.detail || "Failed to prepare upload");
+      }
+
+      const {
+        preview_put_url,
+        vault_put_url,
+        public_preview_url,
+        vault_object_key,
+      } = await prepRes.json();
+
+      // 2. Upload file directly to Cloudflare R2 buckets
+      const [prevPut, vaultPut] = await Promise.all([
+        fetch(preview_put_url, {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: uploadFile,
+        }),
+        fetch(vault_put_url, {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: uploadFile,
+        }),
+      ]);
+
+      if (!prevPut.ok || !vaultPut.ok) {
+        throw new Error("Cloudflare R2 upload failed. Check R2 bucket CORS for singh-editorial-studios.vercel.app.");
+      }
+
+      // 3. Save media metadata in Supabase 'media_items'
+      const saveRes = await fetch(`${API_URL}/api/admin/save-media`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          title: uploadTitle.trim(),
+          media_type: mediaType,
+          preview_url: public_preview_url,
+          vault_object_key,
+          file_size_mb: fileSizeMb,
+        }),
+      });
+
+      if (!saveRes.ok) {
+        const errData = await saveRes.json().catch(() => ({}));
+        throw new Error(errData.detail || "Failed to save media record");
       }
 
       setUploadTitle("");
@@ -209,9 +262,14 @@ export default function App() {
     }
   };
 
+  const isAdmin =
+    profile?.role?.toLowerCase() === "admin" ||
+    profile?.is_admin === true;
+
   const isUnlocked =
-    profile?.is_admin ||
+    isAdmin ||
     profile?.subscription_status === "active" ||
+    profile?.status === "active" ||
     profile?.is_subscribed === true;
 
   if (authLoading) {
@@ -233,7 +291,7 @@ export default function App() {
 
           {session && (
             <div className="flex items-center gap-3 sm:gap-4">
-              {profile?.is_admin && (
+              {isAdmin && (
                 <button
                   onClick={() => setShowUploadModal(true)}
                   className="px-3.5 py-1.5 text-xs sm:text-sm font-medium bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition"
@@ -351,7 +409,7 @@ export default function App() {
                   onClick={handleSubscribe}
                   className="self-start sm:self-auto px-5 py-2.5 text-xs sm:text-sm font-semibold text-zinc-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition shadow-lg"
                 >
-                  Unlock All Downloads (₹13)
+                  Unlock All Downloads (₹17)
                 </button>
               )}
             </div>

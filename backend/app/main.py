@@ -2,7 +2,7 @@ import os
 import uuid
 import hmac
 import hashlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, Depends, HTTPException, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -35,6 +35,43 @@ rzp = razorpay.Client(
     auth=(os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET"))
 )
 
+
+def get_user_access(user_id: str) -> dict:
+    # 1. Read role from 'profiles' table
+    prof_res = (
+        supabase.table("profiles")
+        .select("id, email, role")
+        .eq("id", user_id)
+        .limit(1)
+        .execute()
+    )
+    profile = prof_res.data[0] if prof_res.data else {}
+    role = str(profile.get("role") or "user").strip().lower()
+    is_admin = role == "admin"
+
+    # 2. Read status from 'subscriptions' table
+    sub_res = (
+        supabase.table("subscriptions")
+        .select("status, current_period_end")
+        .eq("user_id", user_id)
+        .eq("status", "active")
+        .limit(1)
+        .execute()
+    )
+    active_sub = sub_res.data[0] if sub_res.data else None
+    sub_status = "active" if active_sub else "inactive"
+
+    return {
+        "id": user_id,
+        "email": profile.get("email"),
+        "role": role,
+        "is_admin": is_admin,
+        "subscription_status": sub_status,
+        "is_subscribed": is_admin or (sub_status == "active"),
+        "current_period_end": active_sub.get("current_period_end") if active_sub else None,
+    }
+
+
 def get_current_user(authorization: str = Header(...)):
     token = authorization.replace("Bearer ", "")
     res = supabase.auth.get_user(token)
@@ -42,17 +79,30 @@ def get_current_user(authorization: str = Header(...)):
         raise HTTPException(status_code=401, detail="Please log in first")
     return res.user
 
+
 def require_admin(user=Depends(get_current_user)):
-    profile = supabase.table("profiles").select("role").eq("id", user.id).single().execute()
-    if not profile.data or profile.data["role"] != "admin":
+    access = get_user_access(user.id)
+    if not access["is_admin"]:
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
+
+
+def verify_instamojo_mac(data: dict, salt: str) -> bool:
+    received_mac = data.get("mac", "")
+    sorted_values = [
+        str(v) for k, v in sorted(data.items(), key=lambda x: x[0].lower()) if k != "mac"
+    ]
+    message = "|".join(sorted_values).encode("utf-8")
+    expected_mac = hmac.new(salt.encode("utf-8"), message, hashlib.sha1).hexdigest()
+    return hmac.compare_digest(expected_mac, received_mac)
+
 
 class PrepareUploadReq(BaseModel):
     preview_filename: str
     preview_type: str
     vault_filename: str
     vault_type: str
+
 
 class SaveMediaReq(BaseModel):
     title: str
@@ -61,23 +111,11 @@ class SaveMediaReq(BaseModel):
     vault_object_key: str
     file_size_mb: float
 
+
 @app.get("/api/me")
 def get_my_status(user=Depends(get_current_user)):
-    profile = supabase.table("profiles").select("email, role").eq("id", user.id).single().execute()
-    sub = (
-        supabase.table("subscriptions")
-        .select("status, current_period_end")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .execute()
-    )
-    is_subscribed = len(sub.data) > 0
-    return {
-        "email": profile.data["email"],
-        "role": profile.data["role"],
-        "is_subscribed": is_subscribed,
-        "current_period_end": sub.data[0]["current_period_end"] if is_subscribed else None,
-    }
+    return get_user_access(user.id)
+
 
 @app.get("/api/media")
 def list_media():
@@ -88,6 +126,7 @@ def list_media():
         .execute()
     )
     return res.data
+
 
 @app.post("/api/admin/prepare-upload")
 def prepare_upload(req: PrepareUploadReq, admin=Depends(require_admin)):
@@ -106,6 +145,7 @@ def prepare_upload(req: PrepareUploadReq, admin=Depends(require_admin)):
         "vault_object_key": vault_key,
     }
 
+
 @app.post("/api/admin/save-media")
 def save_media(req: SaveMediaReq, admin=Depends(require_admin)):
     supabase.table("media_items").insert({
@@ -116,6 +156,59 @@ def save_media(req: SaveMediaReq, admin=Depends(require_admin)):
         "file_size_mb": req.file_size_mb,
     }).execute()
     return {"status": "saved"}
+
+
+@app.post("/api/webhooks/instamojo")
+async def instamojo_webhook(request: Request):
+    form = await request.form()
+    payload = dict(form)
+
+    salt = os.getenv("INSTAMOJO_SALT", "").strip()
+    if salt and not verify_instamojo_mac(payload, salt):
+        raise HTTPException(status_code=400, detail="Invalid Instamojo MAC signature")
+
+    if payload.get("status") == "Credit":
+        buyer_email = payload.get("buyer")
+        payment_id = payload.get("payment_id")
+
+        if buyer_email:
+            prof_res = (
+                supabase.table("profiles")
+                .select("id")
+                .eq("email", buyer_email)
+                .limit(1)
+                .execute()
+            )
+            if prof_res.data:
+                user_id = prof_res.data[0]["id"]
+                now = datetime.now(timezone.utc)
+                period_end = (now + timedelta(days=7)).isoformat()
+
+                existing = (
+                    supabase.table("subscriptions")
+                    .select("id")
+                    .eq("user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+                if existing.data:
+                    supabase.table("subscriptions").update({
+                        "status": "active",
+                        "razorpay_subscription_id": payment_id,
+                        "current_period_end": period_end,
+                        "updated_at": now.isoformat(),
+                    }).eq("user_id", user_id).execute()
+                else:
+                    supabase.table("subscriptions").insert({
+                        "user_id": user_id,
+                        "razorpay_subscription_id": payment_id,
+                        "plan_id": "instamojo_7day",
+                        "status": "active",
+                        "current_period_end": period_end,
+                    }).execute()
+
+    return {"status": "ok"}
+
 
 @app.post("/api/subscriptions/create")
 def create_subscription(user=Depends(get_current_user)):
@@ -135,6 +228,7 @@ def create_subscription(user=Depends(get_current_user)):
         "subscription_id": sub["id"],
         "key_id": os.getenv("RAZORPAY_KEY_ID"),
     }
+
 
 @app.post("/api/webhooks/razorpay")
 async def razorpay_webhook(request: Request, x_razorpay_signature: str = Header(...)):
@@ -165,16 +259,11 @@ async def razorpay_webhook(request: Request, x_razorpay_signature: str = Header(
 
     return {"status": "ok"}
 
+
 @app.post("/api/media/{media_id}/download")
 def download_media(media_id: str, user=Depends(get_current_user)):
-    sub = (
-        supabase.table("subscriptions")
-        .select("id")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .execute()
-    )
-    if not sub.data:
+    access = get_user_access(user.id)
+    if not access["is_subscribed"]:
         raise HTTPException(status_code=403, detail="Subscription required")
 
     media = supabase.table("media_items").select("*").eq("id", media_id).single().execute()
