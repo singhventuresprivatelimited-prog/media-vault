@@ -313,18 +313,24 @@ def create_set(payload: CreateSetRequest, admin=Depends(verify_admin)):
     cover_key = payload.cover_key or payload.items[0].preview_key
     cover_url = f"{R2_PUBLIC_PREVIEW_URL}/{cover_key}"
 
-    set_res = (
-        supabase.table("media_sets")
-        .insert(
-            {
-                "title": payload.title.strip(),
-                "description": (payload.description or "").strip(),
-                "cover_key": cover_key,
-                "cover_url": cover_url,
-            }
+    try:
+        set_res = (
+            supabase.table("media_sets")
+            .insert(
+                {
+                    "title": payload.title.strip(),
+                    "description": (payload.description or "").strip(),
+                    "cover_key": cover_key,
+                    "cover_url": cover_url,
+                }
+            )
+            .execute()
         )
-        .execute()
-    )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"media_sets insert error: {exc}"
+        ) from exc
+
     if not set_res.data:
         raise HTTPException(status_code=500, detail="Failed to create set record")
 
@@ -342,7 +348,13 @@ def create_set(payload: CreateSetRequest, admin=Depends(verify_admin)):
         }
         for item in payload.items
     ]
-    items_res = supabase.table("media_items").insert(rows).execute()
+
+    try:
+        items_res = supabase.table("media_items").insert(rows).execute()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"media_items insert error: {exc}"
+        ) from exc
 
     return {"set": created_set, "items": items_res.data or []}
 
