@@ -178,7 +178,32 @@ class UpdateSetRequest(BaseModel):
 def health_check():
     return {"status": "ok", "studio": "Singh Editorial Studio"}
 
+@app.get("/api/me")
+def get_my_access(user=Depends(get_current_user)):
+    profile_res = (
+        supabase.table("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .limit(1)
+        .execute()
+    )
+    role = profile_res.data[0].get("role") if profile_res.data else "user"
 
+    sub_res = (
+        supabase.table("subscriptions")
+        .select("status")
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .limit(1)
+        .execute()
+    )
+
+    return {
+        "user_id": user.id,
+        "role": role,
+        "is_admin": role == "admin",
+        "is_subscribed": bool(sub_res.data),
+    }
 # ---------------------------------------------------------------------------
 # Admin Endpoints: Create, Append, Edit & Delete Sets / Items
 # ---------------------------------------------------------------------------

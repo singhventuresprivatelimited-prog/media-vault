@@ -783,11 +783,31 @@ export default function App() {
         );
       }
 
+      // 1. Primary check via FastAPI backend (service role key, bypasses browser RLS)
+      if (API_BASE && session.access_token) {
+        try {
+          const res = await fetch(`${API_BASE}/api/me`, {
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          });
+          if (res.ok) {
+            const access = await res.json();
+            setIsAdmin(Boolean(access.is_admin));
+            setIsSubscribed(Boolean(access.is_subscribed));
+            return;
+          }
+        } catch (err) {
+          console.warn("Backend /api/me check failed, falling back to Supabase:", err);
+        }
+      }
+
+      // 2. Fallback direct Supabase check
       const { data: profile } = await supabase
         .from("profiles")
         .select("role")
         .eq("id", session.user.id)
-        .single();
+        .maybeSingle();
       setIsAdmin(profile?.role === "admin");
 
       const { data: subs } = await supabase
@@ -801,7 +821,7 @@ export default function App() {
 
     loadUserAccess();
   }, [session]);
-
+  
   const fetchSets = async () => {
     setLoadingSets(true);
     const { data } = await supabase
