@@ -6,8 +6,10 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
 const CONSENT_VERSION = "v1.0-2027-01";
-const AGE_STORAGE_KEY = "singh_age_18_verified";
-const AGE_TIME_STORAGE_KEY = "singh_age_18_verified_at";
+const ENTRY_STORAGE_KEY = "singh_studio_welcomed";
+const ENTRY_TIME_STORAGE_KEY = "singh_studio_welcomed_at";
+const PENDING_SET_KEY = "singh_pending_open_set_id";
+const PENDING_CHECKOUT_KEY = "singh_pending_checkout";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -28,9 +30,9 @@ async function uploadToR2(putUrl, file, contentType) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Page-Load 18+ Age Gate Modal
+// 1. Page-Load Welcome Check-In Modal (Blocks Website Until Confirmed)
 // ---------------------------------------------------------------------------
-function AgeGateModal({ onVerified }) {
+function WelcomeGateModal({ onVerified }) {
   const [checked, setChecked] = useState(false);
 
   const handleEnterSite = (e) => {
@@ -38,15 +40,15 @@ function AgeGateModal({ onVerified }) {
     if (!checked) return;
 
     const confirmedAt = new Date().toISOString();
-    localStorage.setItem(AGE_STORAGE_KEY, "true");
-    localStorage.setItem(AGE_TIME_STORAGE_KEY, confirmedAt);
+    localStorage.setItem(ENTRY_STORAGE_KEY, "true");
+    localStorage.setItem(ENTRY_TIME_STORAGE_KEY, confirmedAt);
     onVerified(confirmedAt);
   };
 
   return (
-    <div style={styles.ageGateBackdrop}>
-      <div style={styles.ageGateCard}>
-        <div style={styles.badge}>ADULTS ONLY (18+)</div>
+    <div style={styles.gateBackdrop}>
+      <div style={styles.gateCard}>
+        <div style={styles.badge}>WELCOME TO THE STUDIO</div>
         <h2 style={{ margin: "0 0 10px", fontSize: "1.6rem" }}>
           Singh Editorial Studio
         </h2>
@@ -58,23 +60,23 @@ function AgeGateModal({ onVerified }) {
             margin: "0 0 18px",
           }}
         >
-          This website contains 18+ editorial photography and member-exclusive series.
-          Please confirm your age to view the website.
+          Hope you are doing well! Welcome to our curated fashion lookbook and
+          editorial photography archive.
         </p>
 
         <form onSubmit={handleEnterSite}>
           <div style={styles.consentBox}>
-            <label htmlFor="page-load-age-18" style={styles.consentLabel}>
+            <label htmlFor="page-load-welcome-check" style={styles.consentLabel}>
               <input
-                id="page-load-age-18"
+                id="page-load-welcome-check"
                 type="checkbox"
                 checked={checked}
                 onChange={(e) => setChecked(e.target.checked)}
                 style={styles.checkbox}
               />
               <span>
-                I confirm that I am <strong>18 years of age or older</strong> and agree to
-                view 18+ editorial content.
+                I am doing well and ready to explore Singh Editorial Studio, and I
+                agree to the Terms &amp; Conditions.
               </span>
             </label>
           </div>
@@ -90,7 +92,7 @@ function AgeGateModal({ onVerified }) {
               cursor: checked ? "pointer" : "not-allowed",
             }}
           >
-            Enter Website
+            Enter Studio
           </button>
         </form>
       </div>
@@ -99,52 +101,21 @@ function AgeGateModal({ onVerified }) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Hero & Clean Subscription Pricing Card
+// 2. Hero Header (Subscribe Button Lives Only on Published Set Cards)
 // ---------------------------------------------------------------------------
-function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
-  const handleSubscribe = () => {
-    if (!session?.user) {
-      onOpenAuth();
-      return;
-    }
-    window.location.href = INSTAMOJO_LINK;
-  };
-
+function PublicHeroHeader({ isSubscribed }) {
   return (
     <section className="hero-section" style={styles.hero}>
-      <div style={styles.badge}>18+ EXCLUSIVE EDITORIAL ARCHIVE</div>
+      <div style={styles.badge}>EXCLUSIVE EDITORIAL ARCHIVE</div>
       <h1 style={styles.heroTitle}>Singh Editorial Studio</h1>
       <p style={styles.heroSubtitle}>
-        Curated 4:5 vertical fashion series, private studio sets, and high-resolution
+        Curated fashion lookbooks, studio photography sets, and high-resolution
         member editions.
       </p>
 
-      {isSubscribed ? (
+      {isSubscribed && (
         <div style={styles.activeMemberPill}>
           Active Member — Full Vault Access Unlocked
-        </div>
-      ) : (
-        <div style={styles.pricingCard}>
-          <div style={styles.priceRow}>
-            <span style={styles.priceAmount}>₹17</span>
-            <span style={styles.pricePeriod}>/ All-Access Pass</span>
-          </div>
-          <p style={styles.priceDesc}>
-            Unlock full-resolution downloads across all published Singh Editorial Studio
-            series.
-          </p>
-
-          <button
-            type="button"
-            onClick={handleSubscribe}
-            style={{
-              ...styles.primaryBtn,
-              width: "100%",
-              padding: "12px 16px",
-            }}
-          >
-            {!session?.user ? "Sign In & Subscribe (₹17)" : "Subscribe Now — ₹17"}
-          </button>
         </div>
       )}
     </section>
@@ -178,29 +149,23 @@ function CreateSetModal({ session, onClose, onCreated }) {
       const token = await getFreshAccessToken(session);
       const filesArray = Array.from(mediaFiles);
 
-      // Stage 1: Prepare presigned URLs on Render
       setStatusText("Preparing upload URLs...");
-      let prepRes;
-      try {
-        prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            cover: coverFile
-              ? { filename: coverFile.name, content_type: coverFile.type || "image/jpeg" }
-              : null,
-            items: filesArray.map((f) => ({
-              filename: f.name,
-              content_type: f.type || "image/jpeg",
-            })),
-          }),
-        });
-      } catch (err) {
-        throw new Error(`Stage 1 (Backend ${API_BASE}) unreachable: ${err.message}`);
-      }
+      const prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          cover: coverFile
+            ? { filename: coverFile.name, content_type: coverFile.type || "image/jpeg" }
+            : null,
+          items: filesArray.map((f) => ({
+            filename: f.name,
+            content_type: f.type || "image/jpeg",
+          })),
+        }),
+      });
 
       if (!prepRes.ok) {
         const errData = await prepRes.json().catch(() => ({}));
@@ -210,28 +175,27 @@ function CreateSetModal({ session, onClose, onCreated }) {
       }
       const prepData = await prepRes.json();
 
-      // Stage 2: Upload cover banner to R2
       if (coverFile && prepData.cover) {
         setStatusText("Uploading cover banner...");
-        try {
-          await uploadToR2(
-            prepData.cover.put_url,
-            coverFile,
-            coverFile.type || "image/jpeg"
-          );
-        } catch (err) {
-          throw new Error(`Stage 2 (Cover R2 CORS/Upload): ${err.message}`);
-        }
+        await uploadToR2(
+          prepData.cover.put_url,
+          coverFile,
+          coverFile.type || "image/jpeg"
+        );
       }
 
-      // Stage 3: Upload preview & vault files in parallel batches of 3
       const uploadedItems = new Array(filesArray.length);
       let completed = 0;
       const CONCURRENCY = 3;
 
       for (let start = 0; start < filesArray.length; start += CONCURRENCY) {
         const batch = filesArray.slice(start, start + CONCURRENCY);
-        setStatusText(`Uploading ${completed + 1}–${Math.min(start + CONCURRENCY, filesArray.length)} of ${filesArray.length}...`);
+        setStatusText(
+          `Uploading ${completed + 1}–${Math.min(
+            start + CONCURRENCY,
+            filesArray.length
+          )} of ${filesArray.length}...`
+        );
 
         await Promise.all(
           batch.map(async (file, offset) => {
@@ -239,14 +203,10 @@ function CreateSetModal({ session, onClose, onCreated }) {
             const target = prepData.items[idx];
             const contentType = file.type || "image/jpeg";
 
-            try {
-              await Promise.all([
-                uploadToR2(target.preview_put_url, file, contentType),
-                uploadToR2(target.vault_put_url, file, contentType),
-              ]);
-            } catch (err) {
-              throw new Error(`Stage 3 (R2 CORS/Upload for ${file.name}): ${err.message}`);
-            }
+            await Promise.all([
+              uploadToR2(target.preview_put_url, file, contentType),
+              uploadToR2(target.vault_put_url, file, contentType),
+            ]);
 
             uploadedItems[idx] = {
               title: file.name.replace(/\.[^/.]+$/, ""),
@@ -259,7 +219,6 @@ function CreateSetModal({ session, onClose, onCreated }) {
         );
       }
 
-      // Stage 4: Register set in Supabase
       setStatusText("Publishing set...");
       const createRes = await fetch(`${API_BASE}/admin/create-set`, {
         method: "POST",
@@ -278,7 +237,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
       if (!createRes.ok) {
         const errData = await createRes.json().catch(() => ({}));
         throw new Error(
-          `Stage 4 (Save set ${createRes.status}): ${errData.detail || createRes.statusText}`
+          `Publish failed (${createRes.status}): ${errData.detail || createRes.statusText}`
         );
       }
 
@@ -303,7 +262,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
             <input
               type="text"
               required
-              placeholder="e.g., Series 01 — Midnight Velvet"
+              placeholder="e.g., SERIES-01"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               disabled={uploading}
@@ -593,12 +552,14 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Inside-Set Viewer Modal (Browse Set & Download Full-Res Vault Files)
+// 5. Inside-Set Viewer Modal (Opens After Payment With HD Download Options)
 // ---------------------------------------------------------------------------
-function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
+function SetViewerModal({ set, session, isSubscribed, isAdmin, onSubscribeSet, onClose }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [downloadingId, setDownloadingId] = useState(null);
+
+  const canDownload = isSubscribed || isAdmin;
 
   useEffect(() => {
     const loadSetItems = async () => {
@@ -615,10 +576,11 @@ function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
   }, [set.id]);
 
   const handleDownload = async (item) => {
-    if (!session?.user) {
-      alert("Please sign in and activate your pass to download full-resolution files.");
+    if (!canDownload) {
+      onSubscribeSet(set);
       return;
     }
+
     setDownloadingId(item.id);
     try {
       const token = await getFreshAccessToken(session);
@@ -675,11 +637,15 @@ function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
                     disabled={downloadingId === item.id}
                     style={styles.primaryBtn}
                   >
-                    {downloadingId === item.id
-                      ? "Preparing..."
-                      : isSubscribed || isAdmin
-                      ? "Download HD"
-                      : "Unlock HD (₹17)"}
+                    {downloadingId === item.id ? (
+                      "Preparing..."
+                    ) : canDownload ? (
+                      "Download HD"
+                    ) : (
+                      <span>
+                        Subscribe to Open (<del style={{ opacity: 0.75 }}>₹97</del> ₹17/- only)
+                      </span>
+                    )}
                   </button>
                 </div>
               </div>
@@ -692,7 +658,7 @@ function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Auth Modal & Compliance Footer
+// 6. Auth Modal, Legal & Studio Info Modal, and Bottom Compliance Footer
 // ---------------------------------------------------------------------------
 function AuthModal({ onClose }) {
   const [email, setEmail] = useState("");
@@ -722,6 +688,10 @@ function AuthModal({ onClose }) {
         <h2 style={{ marginTop: 0 }}>
           {isSignUp ? "Create Account" : "Sign In"} — Singh Editorial Studio
         </h2>
+        <p style={{ color: "#a1a1aa", fontSize: "0.85rem", marginTop: "-6px" }}>
+          Sign in with the email you will use on checkout so your set unlocks
+          automatically.
+        </p>
         <form onSubmit={handleAuth}>
           <div style={styles.fieldGroup}>
             <label>Email</label>
@@ -772,15 +742,135 @@ function AuthModal({ onClose }) {
   );
 }
 
-function ComplianceFooter() {
+const LEGAL_SECTIONS = {
+  about: {
+    label: "About",
+    title: "About Singh Editorial Studio",
+    body: [
+      "Singh Editorial Studio (operated by Singh Ventures) is a curated digital fashion lookbook and editorial photography publication based in Gurugram, Haryana, India.",
+      "We produce exclusive studio visual series and member-only high-resolution digital editions for fashion and photography enthusiasts.",
+    ],
+  },
+  pricing: {
+    label: "Pricing",
+    title: "Membership & Pricing",
+    body: [
+      "All-Access Editorial Pass: ₹17/- only (promotional launch pricing; regular price ₹97) per 7-day access period, inclusive of applicable taxes.",
+      "Your pass unlocks instant full-resolution downloads across published editorial sets inside your member account with no hidden charges.",
+    ],
+  },
+  contact: {
+    label: "Contact",
+    title: "Contact & Support",
+    body: [
+      "Studio & Legal Entity: Singh Ventures (Singh Editorial Studio)",
+      "Location: Gurugram, Haryana, India",
+      "Support Email: ayushjha2004smhs@gmail.com",
+      "For membership assistance, payment verification, or data requests, email us with your registered account email and payment ID. We respond within 24–48 business hours.",
+    ],
+  },
+  privacy: {
+    label: "Privacy Policy",
+    title: "Privacy Policy",
+    body: [
+      "We collect only the information required to operate your account and service access: your email address, authentication session metadata, onboarding confirmation timestamp, and payment transaction status.",
+      "Payments are processed securely through Instamojo. Singh Editorial Studio does not store your card numbers, UPI PINs, or bank credentials on its servers.",
+      "We never sell or rent your personal data. You may request account or data deletion at any time by contacting ayushjha2004smhs@gmail.com.",
+    ],
+  },
+  terms: {
+    label: "Terms & Conditions",
+    title: "Terms & Conditions",
+    body: [
+      "Eligibility: By accessing Singh Editorial Studio, you confirm that you are legally eligible to enter into a binding agreement and purchase digital subscriptions in your jurisdiction.",
+      "License: Member downloads are licensed strictly for personal, non-commercial viewing. Copying, redistributing, reselling, scraping, or re-uploading studio content is strictly prohibited.",
+    ],
+  },
+  refund: {
+    label: "Refund Policy",
+    title: "Refund & Cancellation Policy",
+    body: [
+      "Because our membership grants immediate digital access to high-resolution downloadable media vaults upon payment confirmation, completed passes are non-refundable once activated.",
+      "If your payment was debited due to a technical error or duplicate charge without activating your pass, contact ayushjha2004smhs@gmail.com within 7 days with your Instamojo Payment ID for verification and resolution within 5–7 business days.",
+    ],
+  },
+};
+
+function LegalInfoModal({ activeKey, onSelectTab, onClose }) {
+  const section = LEGAL_SECTIONS[activeKey] || LEGAL_SECTIONS.about;
+
+  return (
+    <div style={styles.modalBackdrop} onClick={onClose}>
+      <div
+        style={{ ...styles.modalCard, width: "min(640px, 94vw)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={styles.viewerHeader}>
+          <h2 style={{ margin: 0 }}>{section.title}</h2>
+          <button type="button" onClick={onClose} style={styles.secondaryBtn}>
+            Close
+          </button>
+        </div>
+
+        <div style={styles.legalTabRow}>
+          {Object.entries(LEGAL_SECTIONS).map(([key, item]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onSelectTab(key)}
+              style={{
+                ...styles.legalTabBtn,
+                backgroundColor: key === activeKey ? "#e11d48" : "#27272a",
+                color: key === activeKey ? "#fff" : "#d4d4d8",
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+          {section.body.map((paragraph, idx) => (
+            <p
+              key={idx}
+              style={{
+                margin: 0,
+                color: "#d4d4d8",
+                fontSize: "0.92rem",
+                lineHeight: 1.6,
+              }}
+            >
+              {paragraph}
+            </p>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ComplianceFooter({ onOpenLegal }) {
   return (
     <footer id="compliance-footer" style={styles.footer}>
+      <nav aria-label="Footer Navigation" style={styles.footerLinks}>
+        {Object.entries(LEGAL_SECTIONS).map(([key, item]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onOpenLegal(key)}
+            style={styles.footerLinkBtn}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
       <p style={{ margin: "0 0 6px", fontWeight: 600 }}>
-        Singh Editorial Studio — Adults Only (18+) Digital Editorial Platform
+        Singh Editorial Studio — Digital Fashion Lookbook &amp; Editorial Platform
       </p>
       <p style={{ margin: "0 0 8px", color: "#a1a1aa", fontSize: "0.82rem" }}>
-        All featured subjects and members are strictly 18 years of age or older. Digital
-        membership passes are non-refundable once vault access is activated.
+        Operated by Singh Ventures • Gurugram, India • Curated Digital Photography
+        Archive.
       </p>
       <p style={{ margin: 0, color: "#71717a", fontSize: "0.8rem" }}>
         © {new Date().getFullYear()} Singh Editorial Studio. All rights reserved.
@@ -793,8 +883,8 @@ function ComplianceFooter() {
 // 7. Main Application Component
 // ---------------------------------------------------------------------------
 export default function App() {
-  const [isAgeVerified, setIsAgeVerified] = useState(
-    () => localStorage.getItem(AGE_STORAGE_KEY) === "true"
+  const [isEntered, setIsEntered] = useState(
+    () => localStorage.getItem(ENTRY_STORAGE_KEY) === "true"
   );
   const [session, setSession] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -807,8 +897,9 @@ export default function App() {
   const [editingSet, setEditingSet] = useState(null);
   const [viewingSet, setViewingSet] = useState(null);
   const [deletingSetId, setDeletingSetId] = useState(null);
+  const [activeLegalKey, setActiveLegalKey] = useState(null);
 
-  const syncAgeConsentToProfile = async (userId, confirmedAt) => {
+  const syncConfirmationToProfile = async (userId, confirmedAt) => {
     if (!userId) return;
     await supabase
       .from("profiles")
@@ -820,10 +911,10 @@ export default function App() {
       .is("age_18_confirmed_at", null);
   };
 
-  const handleAgeVerified = async (confirmedAt) => {
-    setIsAgeVerified(true);
+  const handleEntryVerified = async (confirmedAt) => {
+    setIsEntered(true);
     if (session?.user?.id) {
-      await syncAgeConsentToProfile(session.user.id, confirmedAt);
+      await syncConfirmationToProfile(session.user.id, confirmedAt);
     }
   };
 
@@ -837,6 +928,51 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
+  const checkAccess = async (activeSession) => {
+    if (!activeSession?.user) {
+      setIsAdmin(false);
+      setIsSubscribed(false);
+      return { isAdmin: false, isSubscribed: false };
+    }
+
+    if (API_BASE && activeSession.access_token) {
+      try {
+        const res = await fetch(`${API_BASE}/api/me`, {
+          headers: { Authorization: `Bearer ${activeSession.access_token}` },
+        });
+        if (res.ok) {
+          const access = await res.json();
+          const adminFlag = Boolean(access.is_admin);
+          const subFlag = Boolean(access.is_subscribed);
+          setIsAdmin(adminFlag);
+          setIsSubscribed(subFlag);
+          return { isAdmin: adminFlag, isSubscribed: subFlag };
+        }
+      } catch (err) {
+        console.warn("Backend /api/me check failed, falling back to Supabase:", err);
+      }
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", activeSession.user.id)
+      .maybeSingle();
+    const adminFlag = profile?.role === "admin";
+    setIsAdmin(adminFlag);
+
+    const { data: subs } = await supabase
+      .from("subscriptions")
+      .select("status")
+      .eq("user_id", activeSession.user.id)
+      .eq("status", "active")
+      .limit(1);
+    const subFlag = Boolean(subs && subs.length > 0);
+    setIsSubscribed(subFlag);
+
+    return { isAdmin: adminFlag, isSubscribed: subFlag };
+  };
+
   useEffect(() => {
     const loadUserAccess = async () => {
       if (!session?.user) {
@@ -845,43 +981,36 @@ export default function App() {
         return;
       }
 
-      if (localStorage.getItem(AGE_STORAGE_KEY) === "true") {
-        await syncAgeConsentToProfile(
+      if (localStorage.getItem(ENTRY_STORAGE_KEY) === "true") {
+        await syncConfirmationToProfile(
           session.user.id,
-          localStorage.getItem(AGE_TIME_STORAGE_KEY)
+          localStorage.getItem(ENTRY_TIME_STORAGE_KEY)
         );
       }
 
-      if (API_BASE && session.access_token) {
-        try {
-          const res = await fetch(`${API_BASE}/api/me`, {
-            headers: { Authorization: `Bearer ${session.access_token}` },
-          });
-          if (res.ok) {
-            const access = await res.json();
-            setIsAdmin(Boolean(access.is_admin));
-            setIsSubscribed(Boolean(access.is_subscribed));
-            return;
-          }
-        } catch (err) {
-          console.warn("Backend /api/me check failed, falling back to Supabase:", err);
+      const access = await checkAccess(session);
+
+      if (localStorage.getItem(PENDING_CHECKOUT_KEY) === "true") {
+        localStorage.removeItem(PENDING_CHECKOUT_KEY);
+        if (!access.isSubscribed && !access.isAdmin) {
+          window.location.href = INSTAMOJO_LINK;
+          return;
         }
       }
 
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("role")
-        .eq("id", session.user.id)
-        .maybeSingle();
-      setIsAdmin(profile?.role === "admin");
+      const params = new URLSearchParams(window.location.search);
+      const returnedFromPayment =
+        params.get("payment") === "success" ||
+        params.get("payment_status") === "Credit" ||
+        Boolean(params.get("payment_id"));
 
-      const { data: subs } = await supabase
-        .from("subscriptions")
-        .select("status")
-        .eq("user_id", session.user.id)
-        .eq("status", "active")
-        .limit(1);
-      setIsSubscribed(Boolean(subs && subs.length > 0));
+      if (returnedFromPayment && !access.isSubscribed) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const refreshed = await checkAccess(session);
+          if (refreshed.isSubscribed) break;
+        }
+      }
     };
 
     loadUserAccess();
@@ -900,6 +1029,35 @@ export default function App() {
   useEffect(() => {
     fetchSets();
   }, []);
+
+  useEffect(() => {
+    if (!sets.length || (!isSubscribed && !isAdmin)) return;
+    const pendingSetId = localStorage.getItem(PENDING_SET_KEY);
+    if (pendingSetId) {
+      const targetSet = sets.find((s) => String(s.id) === String(pendingSetId));
+      localStorage.removeItem(PENDING_SET_KEY);
+      if (targetSet) {
+        setViewingSet(targetSet);
+      }
+    }
+  }, [sets, isSubscribed, isAdmin]);
+
+  const handleOpenOrSubscribeSet = (set) => {
+    if (isSubscribed || isAdmin) {
+      setViewingSet(set);
+      return;
+    }
+
+    localStorage.setItem(PENDING_SET_KEY, String(set.id));
+
+    if (!session?.user) {
+      localStorage.setItem(PENDING_CHECKOUT_KEY, "true");
+      setShowAuthModal(true);
+      return;
+    }
+
+    window.location.href = INSTAMOJO_LINK;
+  };
 
   const handleDeletePublishedSet = async (e, set) => {
     e.stopPropagation();
@@ -926,13 +1084,14 @@ export default function App() {
 
   return (
     <div style={styles.page}>
-      {!isAgeVerified && <AgeGateModal onVerified={handleAgeVerified} />}
+      {!isEntered && <WelcomeGateModal onVerified={handleEntryVerified} />}
 
       <div
         style={{
-          filter: isAgeVerified ? "none" : "blur(12px)",
-          pointerEvents: isAgeVerified ? "auto" : "none",
-          userSelect: isAgeVerified ? "auto" : "none",
+          ...styles.siteShell,
+          filter: isEntered ? "none" : "blur(12px)",
+          pointerEvents: isEntered ? "auto" : "none",
+          userSelect: isEntered ? "auto" : "none",
           transition: "filter 0.25s ease",
         }}
       >
@@ -968,11 +1127,7 @@ export default function App() {
           </div>
         </header>
 
-        <PublicHeroPricing
-          session={session}
-          isSubscribed={isSubscribed}
-          onOpenAuth={() => setShowAuthModal(true)}
-        />
+        <PublicHeroHeader isSubscribed={isSubscribed} />
 
         <main style={styles.main}>
           <h2 style={styles.sectionHeading}>Published Series</h2>
@@ -986,7 +1141,7 @@ export default function App() {
               {sets.map((set) => (
                 <div
                   key={set.id}
-                  onClick={() => setViewingSet(set)}
+                  onClick={() => handleOpenOrSubscribeSet(set)}
                   style={styles.setCard}
                 >
                   <div style={styles.coverWrapper}>
@@ -1005,6 +1160,40 @@ export default function App() {
                     <h3 style={styles.setTitle}>{set.title}</h3>
                     {set.description && (
                       <p style={styles.setDesc}>{set.description}</p>
+                    )}
+
+                    {isSubscribed || isAdmin ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setViewingSet(set);
+                        }}
+                        style={{
+                          ...styles.primaryBtn,
+                          width: "100%",
+                          marginTop: "6px",
+                        }}
+                      >
+                        Open Set &amp; Download HD
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenOrSubscribeSet(set);
+                        }}
+                        style={{
+                          ...styles.primaryBtn,
+                          width: "100%",
+                          marginTop: "6px",
+                        }}
+                      >
+                        Subscribe to Open (
+                        <del style={{ opacity: 0.78, marginRight: "4px" }}>₹97</del>
+                        ₹17/- only)
+                      </button>
                     )}
 
                     {isAdmin && (
@@ -1036,14 +1225,16 @@ export default function App() {
           )}
         </main>
 
-        <ComplianceFooter />
+        {isEntered && (
+          <ComplianceFooter onOpenLegal={(key) => setActiveLegalKey(key)} />
+        )}
       </div>
 
-      {isAgeVerified && showAuthModal && (
+      {isEntered && showAuthModal && (
         <AuthModal onClose={() => setShowAuthModal(false)} />
       )}
 
-      {isAgeVerified && showCreateModal && isAdmin && (
+      {isEntered && showCreateModal && isAdmin && (
         <CreateSetModal
           session={session}
           onClose={() => setShowCreateModal(false)}
@@ -1051,7 +1242,7 @@ export default function App() {
         />
       )}
 
-      {isAgeVerified && editingSet && isAdmin && (
+      {isEntered && editingSet && isAdmin && (
         <EditSetModal
           set={editingSet}
           session={session}
@@ -1060,13 +1251,22 @@ export default function App() {
         />
       )}
 
-      {isAgeVerified && viewingSet && (
+      {isEntered && viewingSet && (
         <SetViewerModal
           set={viewingSet}
           session={session}
           isSubscribed={isSubscribed}
           isAdmin={isAdmin}
+          onSubscribeSet={handleOpenOrSubscribeSet}
           onClose={() => setViewingSet(null)}
+        />
+      )}
+
+      {isEntered && activeLegalKey && (
+        <LegalInfoModal
+          activeKey={activeLegalKey}
+          onSelectTab={(key) => setActiveLegalKey(key)}
+          onClose={() => setActiveLegalKey(null)}
         />
       )}
     </div>
@@ -1083,7 +1283,12 @@ const styles = {
     color: "#fafafa",
     fontFamily: "system-ui, -apple-system, sans-serif",
   },
-  ageGateBackdrop: {
+  siteShell: {
+    minHeight: "100vh",
+    display: "flex",
+    flexDirection: "column",
+  },
+  gateBackdrop: {
     position: "fixed",
     inset: 0,
     backgroundColor: "rgba(9, 9, 11, 0.88)",
@@ -1093,7 +1298,7 @@ const styles = {
     zIndex: 2000,
     padding: "16px",
   },
-  ageGateCard: {
+  gateCard: {
     backgroundColor: "#18181b",
     border: "1px solid #27272a",
     borderRadius: "16px",
@@ -1117,7 +1322,7 @@ const styles = {
   },
   hero: {
     textAlign: "center",
-    padding: "48px 20px 36px",
+    padding: "44px 20px 24px",
     maxWidth: "680px",
     margin: "0 auto",
   },
@@ -1138,7 +1343,7 @@ const styles = {
   },
   heroSubtitle: {
     color: "#a1a1aa",
-    margin: "0 0 28px",
+    margin: "0 0 20px",
     lineHeight: 1.5,
   },
   activeMemberPill: {
@@ -1149,32 +1354,6 @@ const styles = {
     color: "#34d399",
     border: "1px solid rgba(16, 185, 129, 0.35)",
     fontWeight: 600,
-  },
-  pricingCard: {
-    backgroundColor: "#18181b",
-    border: "1px solid #27272a",
-    borderRadius: "14px",
-    padding: "24px",
-    textAlign: "left",
-  },
-  priceRow: {
-    display: "flex",
-    alignItems: "baseline",
-    gap: "8px",
-    marginBottom: "8px",
-  },
-  priceAmount: {
-    fontSize: "2rem",
-    fontWeight: 800,
-  },
-  pricePeriod: {
-    color: "#a1a1aa",
-    fontSize: "0.95rem",
-  },
-  priceDesc: {
-    color: "#d4d4d8",
-    fontSize: "0.92rem",
-    margin: "0 0 18px",
   },
   consentBox: {
     backgroundColor: "#111113",
@@ -1199,9 +1378,12 @@ const styles = {
     cursor: "pointer",
   },
   main: {
+    flex: 1,
+    width: "100%",
     maxWidth: "1180px",
     margin: "0 auto",
-    padding: "20px 24px 60px",
+    padding: "12px 24px 60px",
+    boxSizing: "border-box",
   },
   sectionHeading: {
     fontSize: "1.4rem",
@@ -1259,7 +1441,7 @@ const styles = {
   adminBar: {
     display: "flex",
     gap: "8px",
-    marginTop: "8px",
+    marginTop: "6px",
     paddingTop: "10px",
     borderTop: "1px solid #27272a",
   },
@@ -1286,14 +1468,14 @@ const styles = {
     fontWeight: 600,
   },
   primaryBtn: {
-    padding: "10px 16px",
+    padding: "10px 14px",
     borderRadius: "8px",
     border: "none",
     backgroundColor: "#e11d48",
     color: "#fff",
     fontWeight: 600,
     cursor: "pointer",
-    fontSize: "0.9rem",
+    fontSize: "0.88rem",
   },
   secondaryBtn: {
     padding: "9px 14px",
@@ -1414,10 +1596,45 @@ const styles = {
     alignItems: "center",
     gap: "8px",
   },
+  legalTabRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "8px",
+    marginBottom: "18px",
+    paddingBottom: "12px",
+    borderBottom: "1px solid #27272a",
+  },
+  legalTabBtn: {
+    padding: "6px 12px",
+    borderRadius: "999px",
+    border: "none",
+    cursor: "pointer",
+    fontSize: "0.82rem",
+    fontWeight: 600,
+  },
   footer: {
+    marginTop: "auto",
     borderTop: "1px solid #27272a",
     padding: "28px 20px",
     textAlign: "center",
     backgroundColor: "#111113",
+  },
+  footerLinks: {
+    display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: "18px",
+    marginBottom: "14px",
+  },
+  footerLinkBtn: {
+    background: "none",
+    border: "none",
+    color: "#e4e4e7",
+    cursor: "pointer",
+    fontSize: "0.86rem",
+    fontWeight: 500,
+    padding: "2px 4px",
+    textDecoration: "underline",
+    textUnderlineOffset: "4px",
   },
 };
