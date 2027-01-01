@@ -34,7 +34,14 @@ function AgeGateModal({ onVerified }) {
         <h2 style={{ margin: "0 0 10px", fontSize: "1.6rem" }}>
           Singh Editorial Studio
         </h2>
-        <p style={{ color: "#a1a1aa", fontSize: "0.92rem", lineHeight: 1.5, margin: "0 0 18px" }}>
+        <p
+          style={{
+            color: "#a1a1aa",
+            fontSize: "0.92rem",
+            lineHeight: 1.5,
+            margin: "0 0 18px",
+          }}
+        >
           This website contains 18+ editorial photography and member-exclusive series.
           Please confirm your age to view the website.
         </p>
@@ -86,18 +93,6 @@ function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
     }
 
     window.location.href = INSTAMOJO_LINK;
-  };
-
-    const params = new URLSearchParams({
-      data_email: session.user.email || "",
-      data_readonly: "data_email",
-    });
-
-    window.open(
-      `${INSTAMOJO_LINK}?${params.toString()}`,
-      "_blank",
-      "noopener,noreferrer"
-    );
   };
 
   return (
@@ -847,10 +842,8 @@ export default function App() {
 
   return (
     <div style={styles.page}>
-      {/* Immediate Page-Load 18+ Checker */}
       {!isAgeVerified && <AgeGateModal onVerified={handleAgeVerified} />}
 
-      {/* Website Content (Blurred & Locked Until 18+ Checked) */}
       <div
         style={{
           filter: isAgeVerified ? "none" : "blur(12px)",
