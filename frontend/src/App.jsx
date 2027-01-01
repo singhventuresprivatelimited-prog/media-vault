@@ -85,6 +85,9 @@ function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
       return;
     }
 
+    window.location.href = INSTAMOJO_LINK;
+  };
+
     const params = new URLSearchParams({
       data_email: session.user.email || "",
       data_readonly: "data_email",
