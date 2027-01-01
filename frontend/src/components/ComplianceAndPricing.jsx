@@ -80,7 +80,7 @@ const POLICIES = {
     sections: [
       {
         heading: "1. Membership Cancellation",
-        body: "Because the 7-day All-Access Editorial Pass is billed per pass without locked-in annual contracts, you are never obligated to renew. For any active recurring mandate, you may cancel anytime via your UPI app or by emailing ayushjha2004smhs@gmail.com.",
+        body: "Because the 7-day All-Access Editorial Pass is billed per pass without locked-in annual contracts, you are never obligated to renew. For any active recurring mandate, you may cancel anytime via your UPI app or by emailing singhventuresprivatelimited@gmail.com.",
       },
       {
         heading: "2. Digital Content Refund Policy",
@@ -88,7 +88,7 @@ const POLICIES = {
       },
       {
         heading: "3. Duplicate or Failed Transactions",
-        body: "If an amount is debited due to a technical error without activating your membership, or if a duplicate charge occurs, email ayushjha2004smhs@gmail.com with your Payment ID. Verified duplicate or failed-activation charges are refunded to the original payment source within 5–7 business days.",
+        body: "If an amount is debited due to a technical error without activating your membership, or if a duplicate charge occurs, email singhventuresprivatelimited@gmail.com with your Payment ID. Verified duplicate or failed-activation charges are refunded to the original payment source within 5–7 business days.",
       },
     ],
   },
@@ -102,7 +102,7 @@ const POLICIES = {
       },
       {
         heading: "Support Email",
-        body: "ayushjha2004smhs@gmail.com",
+        body: "singhventuresprivatelimited@gmail.com",
       },
       {
         heading: "Operating Location",
