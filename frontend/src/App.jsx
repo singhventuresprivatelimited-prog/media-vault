@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
-const API_BASE = import.meta.env.VITE_API_URL;
+const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const INSTAMOJO_LINK = "https://imjo.in/ECPvBz";
 const CONSENT_VERSION = "v1.0-2027-01";
 const AGE_STORAGE_KEY = "singh_age_18_verified";
@@ -11,8 +11,24 @@ const AGE_TIME_STORAGE_KEY = "singh_age_18_verified_at";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+async function getFreshAccessToken(fallbackSession) {
+  const { data } = await supabase.auth.getSession();
+  return data?.session?.access_token || fallbackSession?.access_token || "";
+}
+
+async function uploadToR2(putUrl, file, contentType) {
+  const res = await fetch(putUrl, {
+    method: "PUT",
+    headers: { "Content-Type": contentType },
+    body: file,
+  });
+  if (!res.ok) {
+    throw new Error(`R2 HTTP ${res.status} while uploading ${file.name}`);
+  }
+}
+
 // ---------------------------------------------------------------------------
-// 1. Page-Load 18+ Age Gate Modal (Blocks Website Until Confirmed)
+// 1. Page-Load 18+ Age Gate Modal
 // ---------------------------------------------------------------------------
 function AgeGateModal({ onVerified }) {
   const [checked, setChecked] = useState(false);
@@ -91,7 +107,6 @@ function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
       onOpenAuth();
       return;
     }
-
     window.location.href = INSTAMOJO_LINK;
   };
 
@@ -128,9 +143,7 @@ function PublicHeroPricing({ session, isSubscribed, onOpenAuth }) {
               padding: "12px 16px",
             }}
           >
-            {!session?.user
-              ? "Sign In & Subscribe (₹17)"
-              : "Subscribe Now — ₹17"}
+            {!session?.user ? "Sign In & Subscribe (₹17)" : "Subscribe Now — ₹17"}
           </button>
         </div>
       )}
@@ -147,6 +160,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
   const [coverFile, setCoverFile] = useState(null);
   const [mediaFiles, setMediaFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
+  const [statusText, setStatusText] = useState("");
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -154,66 +168,103 @@ function CreateSetModal({ session, onClose, onCreated }) {
       alert("Select at least one image or video for the set.");
       return;
     }
+    if (!API_BASE) {
+      alert("VITE_API_URL is not configured in Vercel.");
+      return;
+    }
 
     setUploading(true);
     try {
+      const token = await getFreshAccessToken(session);
       const filesArray = Array.from(mediaFiles);
-      const prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          cover: coverFile
-            ? { filename: coverFile.name, content_type: coverFile.type || "image/jpeg" }
-            : null,
-          items: filesArray.map((f) => ({
-            filename: f.name,
-            content_type: f.type || "image/jpeg",
-          })),
-        }),
-      });
-      if (!prepRes.ok) throw new Error("Failed to prepare upload URLs");
+
+      // Stage 1: Prepare presigned URLs on Render
+      setStatusText("Preparing upload URLs...");
+      let prepRes;
+      try {
+        prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            cover: coverFile
+              ? { filename: coverFile.name, content_type: coverFile.type || "image/jpeg" }
+              : null,
+            items: filesArray.map((f) => ({
+              filename: f.name,
+              content_type: f.type || "image/jpeg",
+            })),
+          }),
+        });
+      } catch (err) {
+        throw new Error(`Stage 1 (Backend ${API_BASE}) unreachable: ${err.message}`);
+      }
+
+      if (!prepRes.ok) {
+        const errData = await prepRes.json().catch(() => ({}));
+        throw new Error(
+          `Stage 1 failed (${prepRes.status}): ${errData.detail || prepRes.statusText}`
+        );
+      }
       const prepData = await prepRes.json();
 
+      // Stage 2: Upload cover banner to R2
       if (coverFile && prepData.cover) {
-        await fetch(prepData.cover.put_url, {
-          method: "PUT",
-          headers: { "Content-Type": coverFile.type || "image/jpeg" },
-          body: coverFile,
-        });
+        setStatusText("Uploading cover banner...");
+        try {
+          await uploadToR2(
+            prepData.cover.put_url,
+            coverFile,
+            coverFile.type || "image/jpeg"
+          );
+        } catch (err) {
+          throw new Error(`Stage 2 (Cover R2 CORS/Upload): ${err.message}`);
+        }
       }
 
-      const uploadedItems = [];
-      for (let i = 0; i < filesArray.length; i++) {
-        const file = filesArray[i];
-        const target = prepData.items[i];
-        const contentType = file.type || "image/jpeg";
+      // Stage 3: Upload preview & vault files in parallel batches of 3
+      const uploadedItems = new Array(filesArray.length);
+      let completed = 0;
+      const CONCURRENCY = 3;
 
-        await fetch(target.preview_put_url, {
-          method: "PUT",
-          headers: { "Content-Type": contentType },
-          body: file,
-        });
-        await fetch(target.vault_put_url, {
-          method: "PUT",
-          headers: { "Content-Type": contentType },
-          body: file,
-        });
+      for (let start = 0; start < filesArray.length; start += CONCURRENCY) {
+        const batch = filesArray.slice(start, start + CONCURRENCY);
+        setStatusText(`Uploading ${completed + 1}–${Math.min(start + CONCURRENCY, filesArray.length)} of ${filesArray.length}...`);
 
-        uploadedItems.push({
-          title: file.name.replace(/\.[^/.]+$/, ""),
-          media_type: contentType.startsWith("video/") ? "video" : "image",
-          preview_key: target.preview_key,
-          vault_key: target.vault_key,
-        });
+        await Promise.all(
+          batch.map(async (file, offset) => {
+            const idx = start + offset;
+            const target = prepData.items[idx];
+            const contentType = file.type || "image/jpeg";
+
+            try {
+              await Promise.all([
+                uploadToR2(target.preview_put_url, file, contentType),
+                uploadToR2(target.vault_put_url, file, contentType),
+              ]);
+            } catch (err) {
+              throw new Error(`Stage 3 (R2 CORS/Upload for ${file.name}): ${err.message}`);
+            }
+
+            uploadedItems[idx] = {
+              title: file.name.replace(/\.[^/.]+$/, ""),
+              media_type: contentType.startsWith("video/") ? "video" : "image",
+              preview_key: target.preview_key,
+              vault_key: target.vault_key,
+            };
+            completed += 1;
+          })
+        );
       }
 
+      // Stage 4: Register set in Supabase
+      setStatusText("Publishing set...");
       const createRes = await fetch(`${API_BASE}/admin/create-set`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${session.access_token}`,
+          Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -223,7 +274,14 @@ function CreateSetModal({ session, onClose, onCreated }) {
           items: uploadedItems,
         }),
       });
-      if (!createRes.ok) throw new Error("Failed to publish set");
+
+      if (!createRes.ok) {
+        const errData = await createRes.json().catch(() => ({}));
+        throw new Error(
+          `Stage 4 (Save set ${createRes.status}): ${errData.detail || createRes.statusText}`
+        );
+      }
+
       const created = await createRes.json();
       onCreated(created.set);
       onClose();
@@ -231,6 +289,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
       alert(err.message);
     } finally {
       setUploading(false);
+      setStatusText("");
     }
   };
 
@@ -247,6 +306,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
               placeholder="e.g., Series 01 — Midnight Velvet"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              disabled={uploading}
               style={styles.input}
             />
           </div>
@@ -258,6 +318,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
               placeholder="Optional editorial notes..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
+              disabled={uploading}
               style={styles.input}
             />
           </div>
@@ -268,6 +329,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
               type="file"
               accept="image/*"
               onChange={(e) => setCoverFile(e.target.files?.[0] || null)}
+              disabled={uploading}
               style={styles.input}
             />
           </div>
@@ -280,6 +342,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
               required
               accept="image/*,video/*"
               onChange={(e) => setMediaFiles(e.target.files || [])}
+              disabled={uploading}
               style={styles.input}
             />
           </div>
@@ -294,7 +357,7 @@ function CreateSetModal({ session, onClose, onCreated }) {
               Cancel
             </button>
             <button type="submit" disabled={uploading} style={styles.primaryBtn}>
-              {uploading ? "Uploading Set..." : "Publish Set"}
+              {uploading ? statusText || "Uploading Set..." : "Publish Set"}
             </button>
           </div>
         </form>
@@ -335,13 +398,15 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
     }
     setBusy(true);
     try {
+      const token = await getFreshAccessToken(session);
       const res = await fetch(`${API_BASE}/admin/items/${itemId}`, {
         method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-        },
+        headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) throw new Error("Failed to remove image from set");
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `Failed to remove image (${res.status})`);
+      }
       setItems((prev) => prev.filter((item) => item.id !== itemId));
       onSetUpdated();
     } catch (err) {
@@ -355,16 +420,21 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
     e.preventDefault();
     setBusy(true);
     try {
+      const token = await getFreshAccessToken(session);
+
       if (title !== set.title || description !== (set.description || "")) {
         const patchRes = await fetch(`${API_BASE}/admin/sets/${set.id}`, {
           method: "PATCH",
           headers: {
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ title, description }),
         });
-        if (!patchRes.ok) throw new Error("Failed to update set metadata");
+        if (!patchRes.ok) {
+          const errData = await patchRes.json().catch(() => ({}));
+          throw new Error(errData.detail || `Failed to update set (${patchRes.status})`);
+        }
       }
 
       const filesArray = Array.from(newFiles);
@@ -372,7 +442,7 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
         const prepRes = await fetch(`${API_BASE}/admin/prepare-set-upload`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
@@ -383,7 +453,10 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
             })),
           }),
         });
-        if (!prepRes.ok) throw new Error("Failed to prepare upload URLs");
+        if (!prepRes.ok) {
+          const errData = await prepRes.json().catch(() => ({}));
+          throw new Error(errData.detail || `Prepare upload failed (${prepRes.status})`);
+        }
         const prepData = await prepRes.json();
 
         const appendedItems = [];
@@ -392,16 +465,10 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
           const target = prepData.items[i];
           const contentType = file.type || "image/jpeg";
 
-          await fetch(target.preview_put_url, {
-            method: "PUT",
-            headers: { "Content-Type": contentType },
-            body: file,
-          });
-          await fetch(target.vault_put_url, {
-            method: "PUT",
-            headers: { "Content-Type": contentType },
-            body: file,
-          });
+          await Promise.all([
+            uploadToR2(target.preview_put_url, file, contentType),
+            uploadToR2(target.vault_put_url, file, contentType),
+          ]);
 
           appendedItems.push({
             title: file.name.replace(/\.[^/.]+$/, ""),
@@ -414,12 +481,15 @@ function EditSetModal({ set, session, onClose, onSetUpdated }) {
         const appendRes = await fetch(`${API_BASE}/admin/sets/${set.id}/items`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ items: appendedItems }),
         });
-        if (!appendRes.ok) throw new Error("Failed to append new images to set");
+        if (!appendRes.ok) {
+          const errData = await appendRes.json().catch(() => ({}));
+          throw new Error(errData.detail || `Failed to append images (${appendRes.status})`);
+        }
       }
 
       onSetUpdated();
@@ -545,17 +615,16 @@ function SetViewerModal({ set, session, isSubscribed, isAdmin, onClose }) {
   }, [set.id]);
 
   const handleDownload = async (item) => {
-    if (!session?.access_token) {
+    if (!session?.user) {
       alert("Please sign in and activate your pass to download full-resolution files.");
       return;
     }
     setDownloadingId(item.id);
     try {
+      const token = await getFreshAccessToken(session);
       const res = await fetch(`${API_BASE}/api/media/${item.id}/download`, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-        },
+        headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -783,13 +852,10 @@ export default function App() {
         );
       }
 
-      // 1. Primary check via FastAPI backend (service role key, bypasses browser RLS)
       if (API_BASE && session.access_token) {
         try {
           const res = await fetch(`${API_BASE}/api/me`, {
-            headers: {
-              Authorization: `Bearer ${session.access_token}`,
-            },
+            headers: { Authorization: `Bearer ${session.access_token}` },
           });
           if (res.ok) {
             const access = await res.json();
@@ -802,7 +868,6 @@ export default function App() {
         }
       }
 
-      // 2. Fallback direct Supabase check
       const { data: profile } = await supabase
         .from("profiles")
         .select("role")
@@ -821,7 +886,7 @@ export default function App() {
 
     loadUserAccess();
   }, [session]);
-  
+
   const fetchSets = async () => {
     setLoadingSets(true);
     const { data } = await supabase
@@ -845,11 +910,10 @@ export default function App() {
 
     setDeletingSetId(set.id);
     try {
+      const token = await getFreshAccessToken(session);
       const res = await fetch(`${API_BASE}/admin/sets/${set.id}`, {
         method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-        },
+        headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error("Failed to delete published set");
       setSets((prev) => prev.filter((item) => item.id !== set.id));

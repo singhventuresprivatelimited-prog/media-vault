@@ -18,30 +18,37 @@ load_dotenv()
 # ---------------------------------------------------------------------------
 # Environment Configuration (Matches Existing Render Keys)
 # ---------------------------------------------------------------------------
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv(
-    "SUPABASE_SERVICE_ROLE_KEY", ""
-)
+# Replace lines 18-93 of backend/app/main.py with this block:
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SERVICE_KEY = (
+    os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+).strip()
 
-R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "")
-R2_ENDPOINT_URL = os.getenv("R2_ENDPOINT_URL") or (
-    f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com" if R2_ACCOUNT_ID else ""
+RAW_R2_ACCOUNT = (
+    os.getenv("R2_ACCOUNT_ID", "")
+    .replace("https://", "")
+    .replace("http://", "")
+    .split(".")[0]
+    .strip()
 )
-R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "")
-R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
+R2_ENDPOINT_URL = os.getenv("R2_ENDPOINT_URL", "").strip() or (
+    f"https://{RAW_R2_ACCOUNT}.r2.cloudflarestorage.com" if RAW_R2_ACCOUNT else ""
+)
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "").strip()
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
 PREVIEW_BUCKET = (
     os.getenv("R2_PREVIEW_BUCKET")
     or os.getenv("R2_BUCKET_PREVIEWS")
     or "media-previews"
-)
+).strip()
 VAULT_BUCKET = (
     os.getenv("R2_VAULT_BUCKET")
     or os.getenv("R2_BUCKET_VAULT")
     or "media-vault"
-)
-R2_PUBLIC_PREVIEW_URL = os.getenv("R2_PUBLIC_PREVIEW_URL", "").rstrip("/")
+).strip()
+R2_PUBLIC_PREVIEW_URL = os.getenv("R2_PUBLIC_PREVIEW_URL", "").strip().rstrip("/")
 
-INSTAMOJO_SALT = os.getenv("INSTAMOJO_SALT", "")
+INSTAMOJO_SALT = os.getenv("INSTAMOJO_SALT", "").strip()
 ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -50,21 +57,6 @@ ALLOWED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
-
-missing_vars = [
-    name
-    for name, val in [
-        ("SUPABASE_URL", SUPABASE_URL),
-        ("SUPABASE_SERVICE_KEY", SUPABASE_SERVICE_KEY),
-        ("R2_ENDPOINT_URL / R2_ACCOUNT_ID", R2_ENDPOINT_URL),
-        ("R2_ACCESS_KEY_ID", R2_ACCESS_KEY_ID),
-        ("R2_SECRET_ACCESS_KEY", R2_SECRET_ACCESS_KEY),
-        ("R2_PUBLIC_PREVIEW_URL", R2_PUBLIC_PREVIEW_URL),
-    ]
-    if not val
-]
-if missing_vars:
-    raise RuntimeError(f"Missing required environment variables: {', '.join(missing_vars)}")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 
@@ -88,6 +80,48 @@ app.add_middleware(
 )
 
 
+def _delete_r2_keys(bucket: str, keys: List[Optional[str]]) -> None:
+    valid_keys = [k for k in set(keys) if k]
+    if not valid_keys:
+        return
+    for i in range(0, len(valid_keys), 1000):
+        chunk = valid_keys[i : i + 1000]
+        r2_client.delete_objects(
+            Bucket=bucket,
+            Delete={"Objects": [{"Key": key} for key in chunk], "Quiet": True},
+        )
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> str:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Bearer token")
+    return authorization.split(" ", 1)[1].strip()
+
+
+def get_current_user(authorization: Optional[str] = Header(None)):
+    token = _extract_bearer_token(authorization)
+    try:
+        user_res = supabase.auth.get_user(token)
+        if not user_res or not user_res.user:
+            raise HTTPException(status_code=401, detail="Invalid or expired session")
+        return user_res.user
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=f"Auth error: {exc}") from exc
+
+
+def verify_admin(user=Depends(get_current_user)):
+    profile_res = (
+        supabase.table("profiles")
+        .select("id, role")
+        .eq("id", user.id)
+        .limit(1)
+        .execute()
+    )
+    if not profile_res.data or profile_res.data[0].get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin privileges required")
+    return user
 # ---------------------------------------------------------------------------
 # Helpers & Auth Dependencies
 # ---------------------------------------------------------------------------
